@@ -142,7 +142,7 @@ def article_pdf(request, slug):
 def issue_booklet(request, slug):
     """Serve a published issue's booklet — the whole issue as one PDF."""
     issue = get_object_or_404(Issue, slug=slug, is_published=True)
-    if not issue.booklet:
+    if not issue.booklet_is_downloadable:
         raise Http404('This issue has no booklet yet.')
     Issue.objects.filter(pk=issue.pk).update(
         booklet_download_count=issue.booklet_download_count + 1,

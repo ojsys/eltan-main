@@ -88,6 +88,10 @@ urlpatterns += [
     path('editor/issues/<int:pk>/order/', editor_views.issue_order, name='issue_order'),
     path('editor/issues/<int:pk>/booklet/build/', editor_views.issue_build_booklet,
          name='issue_build_booklet'),
+    path('editor/issues/<int:pk>/booklet/visibility/', editor_views.issue_booklet_visibility,
+         name='issue_booklet_visibility'),
+    path('editor/issues/<int:pk>/booklet/delete/', editor_views.issue_delete_booklet,
+         name='issue_delete_booklet'),
     path('editor/issues/<int:pk>/booklet/', editor_views.issue_booklet_preview,
          name='issue_booklet_preview'),
 ]

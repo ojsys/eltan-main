@@ -143,6 +143,17 @@ deliberately conservative for that reason.
         text-align: left; font-size: 9.5pt;
     }
 
+    /* The manuscript's own byline, set alike in every article whatever the
+       author's file did with it — see strip_repeated_front_matter(). */
+    .body p.manuscript-byline { margin: 0 0 2pt; text-align: left; }
+    .body p.byline-name { font-size: 11pt; font-weight: bold; margin-top: 6pt; }
+    .body p.byline-affiliation { font-size: 8.5pt; color: #35485c; }
+    .body p.byline-email { font-size: 8.5pt; color: #35485c; }
+    .body span.byline-email {
+        font-family: "{{ ui_font }}", "Helvetica", sans-serif;
+        font-size: 8pt; font-weight: normal; color: #35485c;
+    }
+
     /* --- front-matter panels ----------------------------------------- */
     .panel-heading {
         font-family: "{{ ui_font }}", "Helvetica", sans-serif;

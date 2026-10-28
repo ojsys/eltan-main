@@ -6,6 +6,7 @@ allows, and that the record of each round survives the next one.
 """
 
 import io
+import os
 from datetime import timedelta
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
@@ -2742,8 +2743,39 @@ class TypesettingTests(JournalTestCase):
         article.refresh_from_db()
         # Kept, so the galley can print it; classed, so the web article — which
         # already sets the same names properly at the top — does not repeat it.
-        self.assertIn('class="manuscript-byline"', article.body_html)
+        self.assertIn('class="manuscript-byline byline-name"', article.body_html)
         self.assertIn('Ada Obi, Chidi Eze', article.body_html)
+
+    def test_every_byline_is_set_alike_whatever_the_manuscript_did(self):
+        """Bold names, italic affiliations, a bold email read as a heading — all set the house way."""
+        from journal import typeset
+
+        article = self.make_article(self.a_manuscript([
+            ('Task repetition and oral fluency in Nigerian secondary schools', 'Title', False),
+            ('Ada Obi, Chidi Eze', None, True),
+            ('Department of English, University of Lagos', None, True),
+            ('Email: ada.obi@example.com', None, True),
+            ('Introduction', 'Heading1', False),
+            ('Fluency has long been treated as a by-product of practice.', None, False),
+        ]))
+        typeset.typeset(article)
+
+        article.refresh_from_db()
+        body = article.body_html
+        self.assertIn('<p class="manuscript-byline byline-name">Ada Obi, Chidi Eze</p>', body)
+        self.assertIn(
+            '<p class="manuscript-byline byline-affiliation">'
+            'Department of English, University of Lagos</p>', body,
+        )
+        self.assertIn(
+            '<p class="manuscript-byline byline-email">Email: '
+            '<span class="byline-email">ada.obi@example.com</span></p>', body,
+        )
+        # None of it became a heading, and the author's bold is not carried over.
+        self.assertNotIn('<h2 id="ada-obi', body)
+        self.assertNotIn('<strong>Ada Obi', body)
+        # The first real section still ends the byline.
+        self.assertIn('<h2 id="introduction">Introduction</h2>', body)
 
     def test_the_abstract_is_not_reprinted_when_the_byline_sits_before_it(self):
         """The layout that broke the old front-matter scan.
@@ -3797,6 +3829,31 @@ class BookletBuildTests(BookletTestCase):
             booklet.build(self.issue)
         self.assertIn('(Could not typeset: File is not a zip file)', str(raised.exception))
 
+    def test_every_article_is_set_again_for_the_booklet(self):
+        """A galley from older typesetting rules does not go into the booklet as it was."""
+        from journal import booklet
+
+        article = self.add_article('Task repetition and oral fluency')
+        Article.objects.filter(pk=article.pk).update(body_html='<p>Set under the old rules.</p>')
+        booklet.build(self.issue)
+
+        article.refresh_from_db()
+        self.assertNotIn('Set under the old rules.', article.body_html)
+        self.assertIn('Section 1', article.body_html)
+
+    def test_the_note_names_articles_kept_in_their_authors_type(self):
+        from journal import booklet
+
+        self.add_article('Task repetition and oral fluency')
+        self.add_article(
+            'A book review', typeset_mode=Article.TYPESET_ORIGINAL,
+            source_file=SimpleUploadedFile('review.pdf', a_real_pdf(['The review as set by its author.'])),
+        )
+        note = booklet.build(self.issue)
+        self.assertIn("authors' own typesetting", note)
+        self.assertIn('"A Book Review"', note)
+        self.assertNotIn('"Task Repetition', note)
+
     def test_a_changed_article_marks_the_booklet_out_of_date(self):
         from journal import booklet
 
@@ -3816,6 +3873,7 @@ class BookletViewTests(BookletTestCase):
 
         self.add_article('Task repetition and oral fluency')
         booklet.build(self.issue)
+        Issue.objects.filter(pk=self.issue.pk).update(booklet_is_public=True)
 
         page = self.client.get(reverse('journal:issue_detail', args=[self.issue.slug]))
         self.assertContains(page, 'Download full issue (PDF)')
@@ -3826,6 +3884,79 @@ class BookletViewTests(BookletTestCase):
         b''.join(response.streaming_content)
         self.issue.refresh_from_db()
         self.assertEqual(self.issue.booklet_download_count, 1)
+
+    def test_a_new_booklet_is_hidden_from_readers(self):
+        from journal import booklet
+
+        self.add_article('Task repetition and oral fluency')
+        booklet.build(self.issue)
+
+        self.issue.refresh_from_db()
+        self.assertFalse(self.issue.booklet_is_public)
+        page = self.client.get(reverse('journal:issue_detail', args=[self.issue.slug]))
+        self.assertNotContains(page, 'Download full issue (PDF)')
+        response = self.client.get(reverse('journal:issue_booklet', args=[self.issue.slug]))
+        self.assertEqual(response.status_code, 404)
+
+    def test_the_chief_shows_and_hides_the_booklet(self):
+        from journal import booklet
+
+        self.add_article('Task repetition and oral fluency')
+        booklet.build(self.issue)
+        self.client.force_login(self.editor_user)
+        url = reverse('journal:issue_booklet_visibility', args=[self.issue.pk])
+
+        self.client.post(url, {'public': '1'})
+        self.issue.refresh_from_db()
+        self.assertTrue(self.issue.booklet_is_public)
+        page = self.client.get(reverse('journal:issue_edit', args=[self.issue.pk]))
+        self.assertContains(page, 'Hide from readers')
+
+        self.client.post(url, {'public': '0'})
+        self.issue.refresh_from_db()
+        self.assertFalse(self.issue.booklet_is_public)
+
+    def test_rebuilding_hides_the_booklet_again(self):
+        from journal import booklet
+
+        self.add_article('Task repetition and oral fluency')
+        booklet.build(self.issue)
+        Issue.objects.filter(pk=self.issue.pk).update(booklet_is_public=True)
+        booklet.build(self.issue)
+
+        self.issue.refresh_from_db()
+        self.assertFalse(self.issue.booklet_is_public)
+
+    def test_the_chief_deletes_the_booklet(self):
+        from journal import booklet
+
+        self.add_article('Task repetition and oral fluency')
+        booklet.build(self.issue)
+        self.issue.refresh_from_db()
+        stored = self.issue.booklet.path
+        self.client.force_login(self.editor_user)
+
+        response = self.client.post(reverse('journal:issue_delete_booklet', args=[self.issue.pk]))
+        self.assertRedirects(response, reverse('journal:issue_edit', args=[self.issue.pk]))
+        self.issue.refresh_from_db()
+        self.assertFalse(self.issue.booklet)
+        self.assertIsNone(self.issue.booklet_built_at)
+        self.assertFalse(os.path.exists(stored))
+        page = self.client.get(reverse('journal:issue_edit', args=[self.issue.pk]))
+        self.assertContains(page, 'Build booklet')
+
+    def test_an_author_cannot_show_or_delete_a_booklet(self):
+        from journal import booklet
+
+        self.add_article('Task repetition and oral fluency')
+        booklet.build(self.issue)
+        self.client.force_login(self.author)
+
+        self.client.post(reverse('journal:issue_booklet_visibility', args=[self.issue.pk]), {'public': '1'})
+        self.client.post(reverse('journal:issue_delete_booklet', args=[self.issue.pk]))
+        self.issue.refresh_from_db()
+        self.assertTrue(self.issue.booklet)
+        self.assertFalse(self.issue.booklet_is_public)
 
     def test_an_unpublished_issue_has_no_public_booklet(self):
         from journal import booklet

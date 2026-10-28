@@ -1120,6 +1120,13 @@ class Issue(models.Model):
     booklet_built_at = models.DateTimeField(null=True, blank=True)
     booklet_note = models.CharField(max_length=500, blank=True)
     booklet_download_count = models.PositiveIntegerField(default=0)
+    # Readers see the booklet only once an editor has looked it over and chosen
+    # to show it. Every build starts hidden, so a rebuilt booklet is checked
+    # again before it replaces the one readers have.
+    booklet_is_public = models.BooleanField(
+        'Show the booklet to readers', default=False,
+        help_text='Offer the booklet as a download on the issue page.',
+    )
 
     class Meta:
         ordering = ['-year', '-volume', '-number']
@@ -1152,6 +1159,21 @@ class Issue(models.Model):
         if not self.booklet or not self.booklet_built_at:
             return False
         return self.articles.filter(updated_at__gt=self.booklet_built_at).exists()
+
+    @property
+    def booklet_is_downloadable(self):
+        """Whether readers are offered the booklet on the issue page."""
+        return bool(self.booklet) and self.booklet_is_public
+
+    def delete_booklet(self):
+        """Remove the stored booklet, so the issue can be bound afresh."""
+        if self.booklet:
+            self.booklet.delete(save=False)
+        self.booklet = ''
+        self.booklet_built_at = None
+        self.booklet_note = ''
+        self.booklet_is_public = False
+        self.save(update_fields=['booklet', 'booklet_built_at', 'booklet_note', 'booklet_is_public'])
 
     @property
     def booklet_filename(self):

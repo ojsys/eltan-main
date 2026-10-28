@@ -676,7 +676,45 @@ def issue_build_booklet(request, pk):
             'try `manage.py build_issue_booklet` for the full message.',
         )
     else:
-        messages.success(request, f'Booklet built: {note}')
+        messages.success(
+            request,
+            f'Booklet built: {note} It is hidden from readers until you choose to show it.',
+        )
+    return redirect('journal:issue_edit', pk=pk)
+
+
+@chief_required
+def issue_booklet_visibility(request, pk):
+    """Show the booklet to readers on the issue page, or hide it again."""
+    issue = get_object_or_404(Issue, pk=pk)
+    if request.method != 'POST':
+        return redirect('journal:issue_edit', pk=pk)
+    if not issue.booklet:
+        messages.error(request, 'There is no booklet to show. Build one first.')
+        return redirect('journal:issue_edit', pk=pk)
+
+    issue.booklet_is_public = request.POST.get('public') == '1'
+    issue.save(update_fields=['booklet_is_public'])
+    if not issue.booklet_is_public:
+        messages.success(request, 'The booklet is hidden from readers.')
+    elif issue.is_published:
+        messages.success(request, 'Readers can now download the booklet from the issue page.')
+    else:
+        messages.success(
+            request, 'The booklet will be offered to readers once the issue is published.',
+        )
+    return redirect('journal:issue_edit', pk=pk)
+
+
+@chief_required
+def issue_delete_booklet(request, pk):
+    """Delete the stored booklet, so a new one can be built in its place."""
+    issue = get_object_or_404(Issue, pk=pk)
+    if request.method != 'POST':
+        return redirect('journal:issue_edit', pk=pk)
+    if issue.booklet:
+        issue.delete_booklet()
+        messages.success(request, 'The booklet was deleted. Build it again when you are ready.')
     return redirect('journal:issue_edit', pk=pk)
 
 

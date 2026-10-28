@@ -126,6 +126,18 @@ FRONT_MATTER_BLOCKS = 25
 
 FRONT_MATTER_LABEL = re.compile(r'^\s*(abstract|keywords?|key\s*words?)\b', re.IGNORECASE)
 
+# A short bold line is read as a heading (see ingest._heading_level), and an
+# author who bolds their affiliation or email gets one. Inside the byline these
+# mark a line as part of it, so it is set as a byline and does not end it.
+BYLINE_DETAIL = re.compile(
+    r'@|\b(university|universite|polytechnic|department|dept|faculty|institute|'
+    r'corresponding\s+author|e-?mail)\b|^\s*(school|college|centre|center)\s+of\b',
+    re.IGNORECASE,
+)
+
+EMAIL = re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+')
+EMAIL_LABEL = re.compile(r'^\s*(e-?mail|email\s+address)\s*:?\s*', re.IGNORECASE)
+
 
 def strip_repeated_front_matter(blocks, article):
     """Drop what the galley sets itself, and only that.
@@ -141,6 +153,11 @@ def strip_repeated_front_matter(blocks, article):
     article record, and matching the two closely enough to de-duplicate is
     guesswork. So names stay where the author put them, and the article record
     supplies the byline on the web page instead.
+
+    The words are the author's; the look is the journal's. Each byline line is
+    marked as a name, an affiliation or an email, and set in the house style for
+    that, whatever bold, italics or heading the manuscript gave it — otherwise
+    no two articles in an issue would print their authors alike.
 
     Which rules out cutting a prefix. Real manuscripts put the byline after the
     keywords, before them, or between the abstract and the title, and any scan
@@ -172,16 +189,43 @@ def strip_repeated_front_matter(blocks, article):
         # because the same names are already set properly at the top of the page
         # from the article record. One pass, two presentations.
         if opening:
-            value = _normalise(_block_text(block))
-            if value and any(name in value or value in name for name in names):
+            text = _block_text(block)
+            # Emails left out: ada.obi@example.com spells "ada obi" but is not a name.
+            value = _normalise(EMAIL.sub(' ', text))
+            is_name = bool(value) and any(name in value or value in name for name in names)
+            if is_name:
                 in_byline = True
-            elif in_byline and block.kind == 'heading':
+            elif in_byline and block.kind == 'heading' and not BYLINE_DETAIL.search(text):
                 in_byline = False
-            if in_byline and block.kind != 'heading':
-                block.is_byline = True
+            if in_byline:
+                _mark_byline(block, text, is_name)
 
         kept.append(block)
     return kept
+
+
+def _mark_byline(block, text, is_name):
+    """Mark a block as part of the manuscript's byline, and say which part."""
+    if block.kind == 'heading':
+        # A bolded name or affiliation, read as a heading. It is a byline line.
+        block.kind = 'paragraph'
+        block.runs = getattr(block, 'runs', None) or [(text, False, False)]
+        block.images = getattr(block, 'images', None) or []
+    block.is_byline = True
+    if is_name:
+        block.byline_role = 'name'
+    elif EMAIL.search(text) and not EMAIL.sub('', EMAIL_LABEL.sub('', text)).strip(' ,;/'):
+        block.byline_role = 'email'
+    else:
+        block.byline_role = 'affiliation'
+
+
+def byline_html(block):
+    """One byline line in the house style: the author's words, none of their formatting."""
+    text = escape(' '.join(_block_text(block).split()))
+    text = EMAIL.sub(lambda match: f'<span class="byline-email">{match.group(0)}</span>', text)
+    role = getattr(block, 'byline_role', 'affiliation')
+    return f'<p class="manuscript-byline byline-{role}">{text}</p>'
 
 
 def _trim_reprinted_title(block, title):
@@ -253,6 +297,12 @@ def blocks_to_html(blocks, figure_urls=None):
             html.append(f'<h{level} id="{anchor}">{text}</h{level}>')
             in_references = bool(ingest.REFERENCES_HEADING.match(block.text))
 
+        elif block.kind == 'paragraph' and getattr(block, 'is_byline', False):
+            if _block_text(block).strip():
+                html.append(byline_html(block))
+            for name in getattr(block, 'images', []) or []:
+                html.append(_figure_html(name, figure_urls))
+
         elif block.kind == 'paragraph':
             body = runs_to_html(block.runs)
             if body:
@@ -261,8 +311,6 @@ def blocks_to_html(blocks, figure_urls=None):
                 classes = []
                 if in_references:
                     classes.append('reference')
-                if getattr(block, 'is_byline', False):
-                    classes.append('manuscript-byline')
                 css = f' class="{" ".join(classes)}"' if classes else ''
                 html.append(f'<p{css}>{body}</p>')
             for name in getattr(block, 'images', []) or []:
@@ -726,7 +774,7 @@ def _discard_previous_galley(article, old):
         logger.warning('Could not delete the previous galley %s', old)
 
 
-def refresh_galley(article):
+def refresh_galley(article, from_source=False):
     """Bring a galley up to date with its page numbers, as cheaply as possible.
 
     Called when an issue is paginated. The page range is printed in two places
@@ -739,18 +787,24 @@ def refresh_galley(article):
        pages it has. Its front page may still show the old range; the note says
        so, and re-uploading the source is the fix.
 
+    With `from_source`, a supplied file still on record is typeset again even
+    when there is full text: the booklet does this so that every article in it
+    is set by today's rules, not by whichever ones were current when it was
+    first published.
+
     Saves the article. Returns the galley's page count, or None if it has no PDF.
     """
-    if article.body_html:
-        html = render_to_string(
-            'journal/pdf/article.html',
-            render_context(article, article.body_html, full_text=True),
-        )
-        _store_galley(article, html_to_pdf(html))
-        article.save(update_fields=['pdf', 'galley_numbered_from', 'updated_at'])
-    elif article.source_file:
-        typeset(article)
+    if article.source_file and (from_source or not article.body_html):
+        had_text = bool(article.body_html)
+        if not typeset(article):
+            article.refresh_from_db()
+            if had_text and article.body_html:
+                # It typeset once and will not now. Its full text is still
+                # good, so set that rather than publish the raw source.
+                _render_body(article)
         article.refresh_from_db()
+    elif article.body_html:
+        _render_body(article)
     elif article.pdf and article.galley_extension == '.pdf':
         old = article.pdf.name
         article.galley_numbered_from = article.first_page or 1
@@ -767,6 +821,15 @@ def refresh_galley(article):
     if not article.pdf or article.galley_extension != '.pdf':
         return None
     return page_count(_read(article.pdf))
+
+
+def _render_body(article):
+    html = render_to_string(
+        'journal/pdf/article.html',
+        render_context(article, article.body_html, full_text=True),
+    )
+    _store_galley(article, html_to_pdf(html))
+    article.save(update_fields=['pdf', 'galley_numbered_from', 'updated_at'])
 
 
 def _read(field):

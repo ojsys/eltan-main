@@ -35,9 +35,17 @@
         {% else %}
             <span class="jeltan-badge jeltan-badge-good">Built</span>
         {% endif %}
+        {% if issue.booklet_is_public %}
+            <span class="jeltan-badge jeltan-badge-good">Shown to readers</span>
+        {% else %}
+            <span class="jeltan-badge jeltan-badge-info">Hidden from readers</span>
+        {% endif %}
         {{ issue.booklet_built_at|date:"j M Y, H:i" }} · {{ issue.booklet_note }}
         · downloaded {{ issue.booklet_download_count }} time{{ issue.booklet_download_count|pluralize }}
     </p>
+    {% if issue.booklet_is_public and not issue.is_published %}
+    <p class="jeltan-muted" style="font-size:.84rem;">The issue is not published yet, so readers will see the booklet once it is.</p>
+    {% endif %}
     {% else %}
     <p style="margin:.8rem 0;"><span class="jeltan-badge jeltan-badge-info">Not built yet</span></p>
     {% endif %}
@@ -51,8 +59,28 @@
         {% endif %}
         {% if issue.booklet %}
         <a href="{% url 'journal:issue_booklet_preview' issue.pk %}" class="jeltan-btn-ghost" target="_blank">Open booklet</a>
+        {% if is_journal_chief %}
+        <form method="post" action="{% url 'journal:issue_booklet_visibility' issue.pk %}" style="display:inline;">
+            {% csrf_token %}
+            {% if issue.booklet_is_public %}
+            <input type="hidden" name="public" value="0">
+            <button type="submit" class="jeltan-btn-ghost">Hide from readers</button>
+            {% else %}
+            <input type="hidden" name="public" value="1">
+            <button type="submit" class="jeltan-btn-ghost">Show to readers</button>
+            {% endif %}
+        </form>
+        <form method="post" action="{% url 'journal:issue_delete_booklet' issue.pk %}" style="display:inline;"
+              onsubmit="return confirm('Delete this booklet? Readers will no longer be able to download it.');">
+            {% csrf_token %}
+            <button type="submit" class="jeltan-btn-ghost jeltan-btn-danger">Delete booklet</button>
+        </form>
+        {% endif %}
         {% endif %}
     </div>
+    {% if is_journal_chief %}
+    <p class="jeltan-muted" style="font-size:.84rem; margin-top:.6rem;">A newly built booklet is hidden from readers. Open it, check it, then choose "Show to readers".</p>
+    {% endif %}
     {% if not is_journal_chief %}
     <p class="jeltan-muted" style="font-size:.84rem; margin-top:.6rem;">Building the booklet can change published page numbers, so it is done by the Editor-in-Chief.</p>
     {% endif %}
@@ -76,6 +104,7 @@
                 <div class="jeltan-muted" style="font-size:.84rem;">
                     {% if article.section %}{{ article.section.name }} · {% endif %}{{ article.author_list }}{% if article.page_range %} · pp. {{ article.page_range }}{% endif %}
                     {% if not article.is_published %} · <span class="jeltan-badge jeltan-badge-warn">Not published — left out of the booklet</span>{% endif %}
+                    {% if article.pdf and not article.body_html %} · <span class="jeltan-badge jeltan-badge-warn" title="{{ article.typeset_note }}">Author's own pages — will not match the booklet's type</span>{% endif %}
                 </div>
             </div>
         </div>

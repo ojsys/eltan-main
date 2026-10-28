@@ -277,11 +277,11 @@ class ReviewAssignmentAdmin(admin.ModelAdmin):
 @admin.register(Issue)
 class IssueAdmin(admin.ModelAdmin):
     list_display = ('label', 'title', 'is_published', 'published_at', 'article_count',
-                    'booklet_built_at')
-    list_filter = ('is_published', 'year')
+                    'booklet_built_at', 'booklet_is_public')
+    list_filter = ('is_published', 'booklet_is_public', 'year')
     search_fields = ('title', 'description')
     readonly_fields = ('booklet', 'booklet_built_at', 'booklet_note', 'booklet_download_count')
-    actions = ['build_booklets']
+    actions = ['build_booklets', 'show_booklets', 'hide_booklets', 'delete_booklets']
 
     def article_count(self, obj):
         return obj.articles.count()
@@ -297,6 +297,24 @@ class IssueAdmin(admin.ModelAdmin):
             else:
                 self.message_user(request, f'{issue.label}: {note}', messages.SUCCESS)
     build_booklets.short_description = 'Build the issue booklet (re-paginates the issue)'
+
+    def show_booklets(self, request, queryset):
+        shown = queryset.exclude(booklet='').update(booklet_is_public=True)
+        self.message_user(request, f'{shown} booklet{"s" if shown != 1 else ""} shown to readers.')
+    show_booklets.short_description = 'Show the booklet to readers'
+
+    def hide_booklets(self, request, queryset):
+        hidden = queryset.update(booklet_is_public=False)
+        self.message_user(request, f'{hidden} booklet{"s" if hidden != 1 else ""} hidden from readers.')
+    hide_booklets.short_description = 'Hide the booklet from readers'
+
+    def delete_booklets(self, request, queryset):
+        deleted = 0
+        for issue in queryset.exclude(booklet=''):
+            issue.delete_booklet()
+            deleted += 1
+        self.message_user(request, f'{deleted} booklet{"s" if deleted != 1 else ""} deleted.')
+    delete_booklets.short_description = 'Delete the issue booklet'
 
 
 class ArticleAuthorInline(admin.TabularInline):

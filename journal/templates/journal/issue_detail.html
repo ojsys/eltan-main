@@ -47,7 +47,7 @@
                 <img src="{{ issue.cover_image.url }}" alt="Cover of {{ issue.label }}" style="width:100%; display:block;">
             </div>
             {% endif %}
-            {% if issue.booklet %}
+            {% if issue.booklet_is_downloadable %}
             <div class="jeltan-card">
                 <a class="jeltan-btn jeltan-btn-block" href="{% url 'journal:issue_booklet' issue.slug %}">
                     Download full issue (PDF)

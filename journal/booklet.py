@@ -4,13 +4,18 @@ In order: a front cover, the preliminary pages (title page, imprint, aims and
 scope, editorial board), the table of contents, the editorial if the issue has
 one, and then every published article in the issue, one after another.
 
-The articles are not re-typeset for the booklet. Each one's own galley goes in
-as it is, which is only possible because galleys are numbered from the
-article's first page in the issue (see typeset.stamp_page_numbers). So
-building a booklet starts by paginating the issue: page numbers run on from one
-article to the next, in the order the editor set, and any galley printed with
-the wrong numbers is rendered again. A reader who downloads one article gets
-exactly the pages they would find in the booklet.
+Each article goes in as its own galley, which is only possible because galleys
+are numbered from the article's first page in the issue (see
+typeset.stamp_page_numbers). So building a booklet starts by paginating the
+issue: page numbers run on from one article to the next, in the order the
+editor set. Every galley is set again from its source as it is numbered, so
+the whole booklet is in one type and one layout — an article published months
+ago under older typesetting rules does not stand out from one published last
+week. A reader who downloads one article gets exactly the pages they would find
+in the booklet.
+
+An article kept in its author's own pages (a scan, or one an editor chose not
+to re-set) cannot match the rest, and the build note names it.
 
 Front matter is numbered i, ii, iii…; the articles start again at 1. The PDF's
 page labels say the same, so a reader's "go to page 15" lands on page 15.
@@ -106,33 +111,34 @@ def paginate(issue, articles=None):
     """Number the pages through the issue, in article order.
 
     The first article starts on page 1 and each one after starts on the page
-    after the last ended. An article whose page range changes, or whose galley
-    was printed from a different first page, has its galley rendered again.
+    after the last ended. Every galley is set again from its source on the way,
+    so all of them follow the journal's current typesetting.
 
-    Returns how many galleys were re-rendered.
+    Returns how many articles' page ranges changed.
     """
     articles = articles if articles is not None else booklet_articles(issue)
     check_galleys(articles)
-    refreshed = 0
+    repaginated = 0
     cursor = 1
 
     for article in articles:
         first = cursor
         count = typeset.page_count(_galley_bytes(article))
-        if (article.first_page, article.last_page) != (first, first + count - 1) \
-                or article.galley_numbered_from != first:
-            refreshed += 1
-            for _ in range(MAX_PAGINATION_PASSES):
-                article.first_page, article.last_page = first, first + count - 1
-                article.save(update_fields=['first_page', 'last_page', 'updated_at'])
-                rendered = typeset.refresh_galley(article) or count
-                if rendered == count:
-                    break
-                # It came back a different length, so the range printed in it
-                # is wrong. Set it again with the range it actually has.
-                count = rendered
+        if (article.first_page, article.last_page) != (first, first + count - 1):
+            repaginated += 1
+        from_source = True
+        for _ in range(MAX_PAGINATION_PASSES):
+            article.first_page, article.last_page = first, first + count - 1
+            article.save(update_fields=['first_page', 'last_page', 'updated_at'])
+            rendered = typeset.refresh_galley(article, from_source=from_source) or count
+            from_source = False
+            if rendered == count:
+                break
+            # It came back a different length, so the range printed in it
+            # is wrong. Set it again with the range it actually has.
+            count = rendered
         cursor = first + count
-    return refreshed
+    return repaginated
 
 
 def number_as_entered(articles):
@@ -152,8 +158,7 @@ def number_as_entered(articles):
 
     mismatched = []
     for article in articles:
-        if article.galley_numbered_from != article.first_page:
-            typeset.refresh_galley(article)
+        typeset.refresh_galley(article, from_source=True)
         count = typeset.page_count(_galley_bytes(article))
         if article.last_page and article.last_page - article.first_page + 1 != count:
             mismatched.append(
@@ -161,6 +166,15 @@ def number_as_entered(articles):
                 f'but its PDF has {count} page{"s" if count != 1 else ""}'
             )
     return mismatched
+
+
+def not_in_house_style(articles):
+    """The articles whose pages are the author's own, so will not match the rest.
+
+    A galley set in JELTAN type always has full text behind it; one without is
+    the author's pages behind a JELTAN cover, or an old PDF with no source.
+    """
+    return [f'"{article.title}"' for article in articles if not article.body_html]
 
 
 # --- the cover -------------------------------------------------------------
@@ -434,13 +448,14 @@ def build(issue):
 
     warnings = []
     if issue.paginate_automatically:
-        refreshed = paginate(issue, articles)
+        repaginated = paginate(issue, articles)
     else:
-        refreshed = 0
+        repaginated = 0
         warnings = number_as_entered(articles)
 
     # Pagination saved through other instances' fields; read them back fresh.
     articles = booklet_articles(issue)
+    unmatched = not_in_house_style(articles)
 
     cover = render_cover(issue, journal, articles)
     front, front_parts = render_front_matter(issue, journal, articles)
@@ -488,11 +503,19 @@ def build(issue):
         f'{len(articles)} article{"s" if len(articles) != 1 else ""}, '
         f'{len(writer.pages)} pages.'
     )
-    if refreshed:
-        note += f' Re-paginated {refreshed} article{"s" if refreshed != 1 else ""}.'
+    if repaginated:
+        note += f' Re-paginated {repaginated} article{"s" if repaginated != 1 else ""}.'
     if warnings:
         note += ' Check: ' + '; '.join(warnings) + '.'
+    if unmatched:
+        note += (
+            " Kept in the authors' own typesetting, so these will not match the rest: "
+            + '; '.join(unmatched)
+            + ". Upload a Word file, or set them to 'Always re-set in JELTAN type', then rebuild."
+        )
     issue.booklet_note = note[:500]
     issue.booklet_built_at = timezone.now()
-    issue.save(update_fields=['booklet', 'booklet_built_at', 'booklet_note'])
+    # Hidden until an editor has opened it and chosen to show it.
+    issue.booklet_is_public = False
+    issue.save(update_fields=['booklet', 'booklet_built_at', 'booklet_note', 'booklet_is_public'])
     return issue.booklet_note
