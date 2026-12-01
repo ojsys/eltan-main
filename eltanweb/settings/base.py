@@ -72,6 +72,7 @@ INSTALLED_APPS = [
     'events',
     'portfolio',
     'profiles',
+    'gallery',
 ]
 
 MIDDLEWARE = [

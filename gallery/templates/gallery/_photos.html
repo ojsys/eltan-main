@@ -1,0 +1,12 @@
+{# The thumbnails of an album. Each is a link to the full photo, so the album works without JavaScript. #}
+{% load gallery_tags %}
+<div class="{% if album.layout == 'grid' %}ga-grid{% else %}ga-masonry{% endif %}" style="--ga-cols:{{ album.columns }}; --ga-row:{{ album.columns|row_height }}px;">
+    {% for photo in photos %}
+    <a href="{{ photo.image.url }}" class="ga-item" data-gallery-item data-id="{{ photo.pk }}" data-caption="{{ photo.caption }}"
+       style="--ga-ratio:{% ratio photo %};" aria-label="Open photo {{ forloop.counter }} of {{ photos|length }}{% if photo.caption %}: {{ photo.caption }}{% endif %}">
+        <img src="{{ photo.thumbnail.url }}" alt="{{ photo.alt_text }}" width="{{ photo.thumb_width }}" height="{{ photo.thumb_height }}"
+             {% if forloop.counter > 12 %}loading="lazy"{% elif forloop.first %}fetchpriority="high"{% endif %} decoding="async">
+        {% if album.show_captions and photo.caption %}<span class="ga-cap" aria-hidden="true">{{ photo.caption }}</span>{% endif %}
+    </a>
+    {% endfor %}
+</div>

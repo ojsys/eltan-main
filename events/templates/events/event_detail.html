@@ -57,6 +57,18 @@
                 </div>
                 {% endif %}
 
+                {% if album %}
+                <h2 class="card-title" style="margin:1.8rem 0 1rem; font-size:1.2rem;">Photos</h2>
+                <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(110px, 1fr)); gap:6px;">
+                    {% for photo in album.photos %}
+                    <a href="{{ photo.get_absolute_url }}" style="display:block; aspect-ratio:1; overflow:hidden; border-radius:8px; background:#F2EDE7;">
+                        <img src="{{ photo.thumbnail.url }}" alt="{{ photo.alt_text }}" loading="lazy" style="width:100%; height:100%; object-fit:cover; display:block;">
+                    </a>
+                    {% endfor %}
+                </div>
+                <p style="margin:.8rem 0 0;"><a href="{{ album.album.get_absolute_url }}" style="color:#C5630C; font-weight:600;">See all {{ album.count }} photo{{ album.count|pluralize }} <span class="material-icons" style="font-size:18px; vertical-align:-4px;" aria-hidden="true">arrow_forward</span></a></p>
+                {% endif %}
+
                 {% if setup and setup.issues_certificates %}
                 <div style="margin-top:1.5rem; padding:1rem 1.2rem; background:#FFF5EB; border-radius:12px; border:1px solid #F3D9BD;">
                     <strong style="color:#8a4a0a;"><span class="material-icons" style="vertical-align:middle; font-size:20px;">workspace_premium</span> Certificate of participation</strong>

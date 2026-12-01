@@ -10,6 +10,7 @@ urlpatterns = [
     path('events/', include('events.urls')),
     path('portfolio/', include('portfolio.urls')),
     path('members/', include('profiles.urls')),
+    path('gallery/', include('gallery.urls')),
     path('', include('membership.urls')),
     path('ckeditor/', include('ckeditor_uploader.urls')),
     #path('summernote/', include('django_summernote.urls')),

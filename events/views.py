@@ -26,6 +26,16 @@ def _setup(event):
         return None
 
 
+def _album_for(event):
+    """The event's published album, with a few photos for the page (GA-7)."""
+    from gallery.models import Album
+
+    album = Album.objects.filter(event=event, is_published=True, photos__isnull=False).distinct().first()
+    if album is None:
+        return None
+    return {'album': album, 'photos': list(album.photos.all()[:8]), 'count': album.photos.count()}
+
+
 def event_detail(request, pk):
     """An event's own page: what it is, and the way to register."""
     event = _event_or_404(pk)
@@ -46,6 +56,7 @@ def event_detail(request, pk):
         'event': event,
         'setup': setup,
         'speakers': event.speakers.all(),
+        'album': _album_for(event),
         'members_only_blocked': bool(setup and setup.members_only and not is_member),
         'form': RegistrationForm(initial=initial),
         'resend_form': ResendLinkForm(),
