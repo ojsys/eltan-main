@@ -1,0 +1,8 @@
+{% extends 'profiles/emails/base.html' %}
+{% block subject %}Connection accepted{% endblock %}
+{% block heading %}You are now connected{% endblock %}
+{% block body %}
+<p style="margin:0 0 16px;"><strong>{{ sender.first_name }} {{ sender.last_name }}</strong> accepted your connection request. Their updates will now appear in your feed.</p>
+{% endblock %}
+{% block button_url %}{{ site_url }}{{ sender_profile.get_absolute_url }}{% endblock %}
+{% block button %}View their profile{% endblock %}

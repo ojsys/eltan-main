@@ -1,0 +1,22 @@
+{% extends 'base.html' %}
+
+{% block title %}Notifications | ELTAN{% endblock %}
+{% block extra_css %}<meta name="robots" content="noindex">{% include 'profiles/_styles.html' %}{% endblock %}
+
+{% block content %}
+<section class="page-header">
+    <div class="container"><p class="subtitle">Network</p><h1>Notifications</h1></div>
+</section>
+<section class="content-container">
+<div class="card-modern pr-wrap" style="max-width:720px;"><div class="card-body">
+    {% for item in items %}
+    <a href="{{ item.url|default:'#' }}" class="pr-mini" style="{% if not item.read_at %}font-weight:600;{% endif %}">
+        {% if item.actor.profile %}{% include 'profiles/_avatar.html' with profile=item.actor.profile %}{% else %}<span class="material-icons" aria-hidden="true">notifications</span>{% endif %}
+        <span><strong style="font-weight:inherit;">{{ item.message }}</strong><small>{{ item.created_at|timesince }} ago</small></span>
+    </a>
+    {% empty %}
+    <p style="margin:0; color:#757575;">Nothing yet. Connection requests and acceptances appear here.</p>
+    {% endfor %}
+</div></div>
+</section>
+{% endblock %}

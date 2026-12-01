@@ -1,0 +1,245 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ profile.full_name }}{% if profile.headline %} — {{ profile.headline }}{% endif %} | ELTAN{% endblock %}
+{% block meta_description %}{% if profile.headline %}{{ profile.headline }}. {% endif %}{{ profile.full_name }} on ELTAN, the English Language Teachers Association of Nigeria.{% endblock %}
+
+{% block extra_css %}
+{% if profile.is_visible %}
+<link rel="canonical" href="{{ share_url }}">
+<meta property="og:type" content="profile">
+<meta property="og:title" content="{{ profile.full_name }} | ELTAN">
+<meta property="og:description" content="{% if profile.headline %}{{ profile.headline }}{% else %}Member of the English Language Teachers Association of Nigeria{% endif %}">
+<meta property="og:url" content="{{ share_url }}">
+{% if profile.photo %}<meta property="og:image" content="{{ request.scheme }}://{{ request.get_host }}{{ profile.photo.url }}">{% endif %}
+<meta name="twitter:card" content="summary">
+{% else %}
+<meta name="robots" content="noindex, nofollow">
+{% endif %}
+{% include 'profiles/_styles.html' %}
+{% endblock %}
+
+{% block content %}
+<section class="content-container" style="padding-top:2rem;">
+<div class="pr-wrap pr-stack">
+    {% if messages %}{% for message in messages %}
+        <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %}">{{ message }}</div>
+    {% endfor %}{% endif %}
+
+    {% if is_owner %}
+        {% if profile.is_suspended %}
+        <div class="pr-banner warn"><span><strong>Your profile is suspended</strong> and hidden from others. Please contact ELTAN.</span></div>
+        {% elif not profile.is_published %}
+        <div class="pr-banner warn">
+            <span><strong>Only you can see this page.</strong> {% if can_publish.0 %}Review it, then publish it to appear in the member directory.{% else %}{{ can_publish.1 }}{% endif %}</span>
+            {% if can_publish.0 %}
+            <form method="post" action="{% url 'profiles:set_published' %}">{% csrf_token %}<input type="hidden" name="publish" value="1">
+                <button type="submit" class="btn-modern btn-primary-modern"><span class="material-icons">public</span> Publish my profile</button>
+            </form>
+            {% else %}
+            <a href="{% url 'subscribe' %}" class="btn-modern btn-primary-modern">Become a member</a>
+            {% endif %}
+        </div>
+        {% endif %}
+        {% if completeness < 100 %}
+        <div class="pr-banner info" style="display:block;">
+            <div style="display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap;">
+                <strong>Your profile is {{ completeness }}% complete</strong>
+                <a href="{% url 'profiles:edit' %}" style="color:#C5630C; font-weight:600;">Finish it</a>
+            </div>
+            <div class="pr-progress" role="progressbar" aria-valuenow="{{ completeness }}" aria-valuemin="0" aria-valuemax="100"><span style="width:{{ completeness }}%;"></span></div>
+            <small>Next: {{ missing|join:" · " }}</small>
+        </div>
+        {% endif %}
+    {% elif not profile.is_visible %}
+        <div class="pr-banner warn"><span>Staff view: this profile is {% if profile.is_suspended %}suspended{% else %}not published{% endif %} and hidden from members and visitors.</span></div>
+    {% endif %}
+
+    <div class="pr-grid">
+        <div class="pr-stack">
+            <!-- Header -->
+            <div class="card-modern" style="overflow:hidden;">
+                <div class="pr-cover" {% if profile.cover %}style="background-image:url('{{ profile.cover.url }}');"{% endif %} role="img" aria-label="Cover image"></div>
+                <div class="pr-head">
+                    {% include 'profiles/_avatar.html' with profile=profile %}
+                    <h1 class="pr-name">{{ profile.full_name }}</h1>
+                    {% if profile.headline %}<p class="pr-headline">{{ profile.headline }}</p>{% endif %}
+                    <p class="pr-meta">
+                        {% if show.institution and profile.institution %}<span><span class="material-icons" aria-hidden="true">school</span>{{ profile.institution }}</span>{% endif %}
+                        {% if show.state and profile.state %}<span><span class="material-icons" aria-hidden="true">place</span>{{ profile.state_label }}</span>{% endif %}
+                        {% if show.connections or is_owner %}<span><span class="material-icons" aria-hidden="true">group</span>{{ connection_count }} connection{{ connection_count|pluralize }}</span>{% endif %}
+                    </p>
+
+                    <div class="pr-actions">
+                        {% if is_owner %}
+                            <a href="{% url 'profiles:edit' %}" class="btn-modern btn-primary-modern"><span class="material-icons">edit</span> Edit profile</a>
+                            {% if profile.is_published %}
+                            <form method="post" action="{% url 'profiles:set_published' %}">{% csrf_token %}<input type="hidden" name="publish" value="0">
+                                <button type="submit" class="btn-modern btn-outline-modern"><span class="material-icons">visibility_off</span> Unpublish</button>
+                            </form>
+                            {% endif %}
+                        {% elif user.is_authenticated %}
+                            {% if not connection %}
+                            <form method="post" action="{% url 'profiles:connect' profile.username %}">{% csrf_token %}
+                                <button type="submit" class="btn-modern btn-primary-modern"><span class="material-icons">person_add</span> Connect</button>
+                            </form>
+                            {% elif connection.status == 'accepted' %}
+                            <span class="btn-modern btn-outline-modern" style="cursor:default;"><span class="material-icons">how_to_reg</span> Connected</span>
+                            <form method="post" action="{% url 'profiles:disconnect' profile.username %}" onsubmit="return window.confirm('Remove this connection?');">{% csrf_token %}
+                                <button type="submit" class="btn-modern btn-outline-modern">Remove</button>
+                            </form>
+                            {% elif connection.status == 'pending' and connection.requester_id == user.pk %}
+                            <form method="post" action="{% url 'profiles:disconnect' profile.username %}">{% csrf_token %}
+                                <button type="submit" class="btn-modern btn-outline-modern"><span class="material-icons">schedule</span> Request sent — withdraw</button>
+                            </form>
+                            {% elif connection.status == 'pending' %}
+                            <form method="post" action="{% url 'profiles:respond' connection.pk %}">{% csrf_token %}<input type="hidden" name="accept" value="1">
+                                <button type="submit" class="btn-modern btn-primary-modern"><span class="material-icons">how_to_reg</span> Accept request</button>
+                            </form>
+                            {% elif connection.requester_id == user.pk %}
+                            {# Declined: say nothing that tells them so. #}
+                            <span class="btn-modern btn-outline-modern" style="cursor:default;"><span class="material-icons">schedule</span> Request sent</span>
+                            {% else %}
+                            <form method="post" action="{% url 'profiles:connect' profile.username %}">{% csrf_token %}
+                                <button type="submit" class="btn-modern btn-primary-modern"><span class="material-icons">person_add</span> Connect</button>
+                            </form>
+                            {% endif %}
+                        {% else %}
+                            <a href="{% url 'login' %}?next={{ request.path|urlencode }}" class="btn-modern btn-primary-modern"><span class="material-icons">person_add</span> Sign in to connect</a>
+                        {% endif %}
+                        {% if profile.is_visible %}
+                        <button type="button" class="btn-modern btn-outline-modern" data-share="{{ share_url }}" data-title="{{ profile.full_name }} on ELTAN"><span class="material-icons">share</span> Share</button>
+                        {% endif %}
+                    </div>
+                    <p id="pr-share-done" role="status" aria-live="polite" style="margin:.5rem 0 0; color:#155724; font-size:.85rem;"></p>
+                </div>
+            </div>
+
+            {% if show.bio and profile.bio %}
+            <div class="card-modern"><div class="card-body">
+                <h2 class="pr-section-title">About {% if is_owner and profile.bio_visibility != 'public' %}<span class="pr-vis">{{ profile.get_bio_visibility_display }}</span>{% endif %}</h2>
+                <p style="margin:0; white-space:pre-line; color:#333;">{{ profile.bio }}</p>
+            </div></div>
+            {% endif %}
+
+            {% if show.certificates %}
+            <div class="card-modern"><div class="card-body">
+                <h2 class="pr-section-title">ELTAN certificates {% if is_owner and profile.certificates_visibility != 'public' %}<span class="pr-vis">{{ profile.get_certificates_visibility_display }}</span>{% endif %}</h2>
+                {% for entry in certificates %}
+                <div class="pr-item">
+                    <span class="pr-item-icon"><span class="material-icons" aria-hidden="true">workspace_premium</span></span>
+                    <div>
+                        <h4>{% if entry.event_url %}<a href="{{ entry.event_url }}" style="color:inherit;">{{ entry.title }}</a>{% else %}{{ entry.title }}{% endif %} <span class="pr-verified"><span class="material-icons" style="font-size:13px;" aria-hidden="true">verified</span> Verified</span></h4>
+                        <p>{{ entry.description|default:"Certificate of participation" }} · {{ entry.when|date:"F Y" }}{% if entry.cpd_hours %} · {{ entry.cpd_hours|floatformat:"-1" }} CPD hour{{ entry.cpd_hours|pluralize }}{% endif %}</p>
+                        {% if entry.link %}<p><a href="{{ entry.link }}" style="color:#C5630C;">Verify certificate</a></p>{% endif %}
+                    </div>
+                </div>
+                {% empty %}
+                <p style="margin:0; color:#757575;">{% if is_owner %}Certificates you earn at ELTAN events and conferences appear here automatically.{% else %}No ELTAN certificates yet.{% endif %}</p>
+                {% endfor %}
+            </div></div>
+            {% endif %}
+
+            {% if show.experience and experiences %}
+            <div class="card-modern"><div class="card-body">
+                <h2 class="pr-section-title">Experience {% if is_owner and profile.experience_visibility != 'public' %}<span class="pr-vis">{{ profile.get_experience_visibility_display }}</span>{% endif %}</h2>
+                {% for item in experiences %}
+                <div class="pr-item">
+                    <span class="pr-item-icon"><span class="material-icons" aria-hidden="true">work</span></span>
+                    <div>
+                        <h4>{{ item.title }}</h4>
+                        <p>{{ item.organization }} · {{ item.start_year }} – {% if item.end_year %}{{ item.end_year }}{% else %}present{% endif %}</p>
+                        {% if item.description %}<p style="color:#333; white-space:pre-line;">{{ item.description }}</p>{% endif %}
+                    </div>
+                </div>
+                {% endfor %}
+            </div></div>
+            {% endif %}
+
+            {% if show.qualifications and qualifications %}
+            <div class="card-modern"><div class="card-body">
+                <h2 class="pr-section-title">Qualifications {% if is_owner and profile.qualifications_visibility != 'public' %}<span class="pr-vis">{{ profile.get_qualifications_visibility_display }}</span>{% endif %}</h2>
+                {% for item in qualifications %}
+                <div class="pr-item">
+                    <span class="pr-item-icon"><span class="material-icons" aria-hidden="true">school</span></span>
+                    <div>
+                        <h4>{{ item.title }}</h4>
+                        <p>{% if item.organization %}{{ item.organization }}{% endif %}{% if item.start_year or item.end_year %} · {% if item.start_year %}{{ item.start_year }} – {% endif %}{{ item.end_year|default:"" }}{% endif %}</p>
+                        {% if item.description %}<p style="color:#333; white-space:pre-line;">{{ item.description }}</p>{% endif %}
+                    </div>
+                </div>
+                {% endfor %}
+            </div></div>
+            {% endif %}
+
+            {% if show.updates %}
+            <div class="card-modern"><div class="card-body">
+                <h2 class="pr-section-title">Updates {% if is_owner %}<a href="{% url 'profiles:feed' %}" style="font-size:.85rem; color:#C5630C; font-weight:600;">Post an update</a>{% endif %}</h2>
+                {% for update in updates %}
+                    {% include 'profiles/_update.html' %}
+                {% empty %}
+                    <p style="margin:0; color:#757575;">No updates yet.</p>
+                {% endfor %}
+            </div></div>
+            {% endif %}
+        </div>
+
+        <aside class="pr-stack">
+            {% if show.teaching and profile.teaching_level_labels or show.specializations and profile.specialization_list %}
+            <div class="card-modern"><div class="card-body">
+                {% if show.teaching and profile.teaching_level_labels %}
+                <h2 class="pr-section-title" style="font-size:1rem;">Teaches</h2>
+                <ul class="pr-chips" style="margin-bottom:1rem;">{% for label in profile.teaching_level_labels %}<li>{{ label }}</li>{% endfor %}</ul>
+                {% endif %}
+                {% if show.specializations and profile.specialization_list %}
+                <h2 class="pr-section-title" style="font-size:1rem;">Specializations</h2>
+                <ul class="pr-chips">{% for item in profile.specialization_list %}<li>{{ item }}</li>{% endfor %}</ul>
+                {% endif %}
+            </div></div>
+            {% endif %}
+
+            {% if show.email and profile.user.email or show.phone and profile.phone %}
+            <div class="card-modern"><div class="card-body">
+                <h2 class="pr-section-title" style="font-size:1rem;">Contact</h2>
+                {% if show.email and profile.user.email %}<p style="margin:0 0 .4rem; overflow-wrap:anywhere;"><span class="material-icons" style="font-size:17px; vertical-align:-3px; color:#E67918;" aria-hidden="true">mail</span> <a href="mailto:{{ profile.user.email }}">{{ profile.user.email }}</a>{% if is_owner %} <span class="pr-vis">{{ profile.get_email_visibility_display }}</span>{% endif %}</p>{% endif %}
+                {% if show.phone and profile.phone %}<p style="margin:0;"><span class="material-icons" style="font-size:17px; vertical-align:-3px; color:#E67918;" aria-hidden="true">call</span> <a href="tel:{{ profile.phone }}">{{ profile.phone }}</a>{% if is_owner %} <span class="pr-vis">{{ profile.get_phone_visibility_display }}</span>{% endif %}</p>{% endif %}
+            </div></div>
+            {% endif %}
+
+            {% if show.connections and connections %}
+            <div class="card-modern"><div class="card-body">
+                <h2 class="pr-section-title" style="font-size:1rem;">Connections</h2>
+                {% for other in connections %}
+                <a href="{{ other.get_absolute_url }}" class="pr-mini">{% include 'profiles/_avatar.html' with profile=other %}<span><strong>{{ other.full_name }}</strong>{% if other.headline %}<small>{{ other.headline|truncatechars:40 }}</small>{% endif %}</span></a>
+                {% endfor %}
+            </div></div>
+            {% endif %}
+
+            {% if is_owner %}
+            <div class="card-modern"><div class="card-body" style="font-size:.9rem;">
+                <a href="{% url 'profiles:connections' %}" class="pr-mini"><span class="material-icons" aria-hidden="true">group</span> My connections</a>
+                <a href="{% url 'profiles:feed' %}" class="pr-mini"><span class="material-icons" aria-hidden="true">dynamic_feed</span> Updates feed</a>
+                <a href="{% url 'profiles:privacy' %}" class="pr-mini"><span class="material-icons" aria-hidden="true">shield</span> Privacy and account</a>
+            </div></div>
+            {% elif user.is_authenticated and profile.is_visible %}
+            <p style="text-align:center; font-size:.85rem;"><a href="{% url 'profiles:report' 'profile' profile.pk %}" style="color:#757575;">Report this profile</a></p>
+            {% endif %}
+        </aside>
+    </div>
+</div>
+</section>
+
+<script>
+document.querySelectorAll('[data-share]').forEach(function (button) {
+    button.addEventListener('click', function () {
+        var url = button.dataset.share, done = document.getElementById('pr-share-done');
+        if (navigator.share) {
+            navigator.share({ title: button.dataset.title, url: url }).catch(function () {});
+        } else if (navigator.clipboard) {
+            navigator.clipboard.writeText(url).then(function () { done.textContent = 'Profile link copied.'; });
+        } else {
+            window.prompt('Copy this link:', url);
+        }
+    });
+});
+</script>
+{% endblock %}

@@ -40,6 +40,7 @@ class Entry:
     achievement: Achievement = None   # set for self-reported entries
     is_public: bool = True
     source: str = ''
+    event_url: str = ''          # the event's own page, for ELTAN event certificates
 
     @property
     def category_label(self):
@@ -51,6 +52,7 @@ class Entry:
 
 
 def _events(user):
+    from django.urls import reverse
     from events.models import EventCertificate
 
     certificates = (
@@ -65,7 +67,10 @@ def _events(user):
             when=certificate.registration.event.event_date, provider=ELTAN,
             cpd_hours=certificate.cpd_hours, verified=True,
             description=certificate.certificate_title, link=certificate.get_verify_url(),
-            source='event',
+            source='event', event_url=(
+                reverse('events:detail', args=[certificate.registration.event_id])
+                if certificate.registration.event.is_published else ''
+            ),
         )
         for certificate in certificates
     ]
@@ -146,6 +151,17 @@ def _self_reported(user):
 
 
 SOURCES = [_events, _conferences, _memberships, _articles, _self_reported]
+
+
+def eltan_certificates(user):
+    """ELTAN-issued event and conference certificates, newest first — for the public profile."""
+    entries = []
+    for source in (_events, _conferences):
+        try:
+            entries.extend(source(user))
+        except Exception:                                # noqa: BLE001 - see module docstring
+            logger.exception('Certificate source %s failed for user %s', source.__name__, user.pk)
+    return sorted(entries, key=lambda entry: entry.when, reverse=True)
 
 
 def entries_for(user, start=None, end=None, public_only=False):

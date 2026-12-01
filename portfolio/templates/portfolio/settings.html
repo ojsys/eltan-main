@@ -18,6 +18,7 @@
     {% endfor %}{% endif %}
 
     <div class="card-modern"><div class="card-body">
+        <p style="margin:0 0 1rem; color:#616161; font-size:.9rem;">Your headline and "About" come from your <a href="{% url 'profiles:edit' %}" style="color:#E67918;">member profile</a>; edit them there.</p>
         <form method="post" novalidate>
             {% csrf_token %}
             {% for field in form %}

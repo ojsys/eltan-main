@@ -1,0 +1,63 @@
+{% extends 'base.html' %}
+
+{% block title %}Member directory | ELTAN{% endblock %}
+{% block meta_description %}Find English language teachers and lecturers across Nigeria in the ELTAN member directory.{% endblock %}
+{% block extra_css %}{% include 'profiles/_styles.html' %}{% endblock %}
+
+{% block content %}
+<section class="page-header">
+    <div class="container">
+        <p class="subtitle">Network</p>
+        <h1>Member directory</h1>
+        <p class="description">English language teachers and lecturers across Nigeria</p>
+    </div>
+</section>
+
+<section class="content-container">
+<div class="pr-wrap pr-stack">
+    {% if user.is_authenticated %}
+    <div class="pr-banner info">
+        {% if my_profile and my_profile.is_published %}
+        <span>Your profile is in the directory.</span>
+        <span style="display:flex; gap:.5rem; flex-wrap:wrap;">
+            <a href="{{ my_profile.get_absolute_url }}" class="btn-modern btn-outline-modern">My profile</a>
+            <a href="{% url 'profiles:feed' %}" class="btn-modern btn-outline-modern">Feed</a>
+            <a href="{% url 'profiles:connections' %}" class="btn-modern btn-outline-modern">Connections</a>
+        </span>
+        {% else %}
+        <span>Build your profile and publish it to appear here and connect with colleagues.</span>
+        <a href="{% url 'profiles:edit' %}" class="btn-modern btn-primary-modern">Set up my profile</a>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    <form method="get" class="card-modern" role="search" aria-label="Search members"><div class="card-body pr-row" style="align-items:end;">
+        <div class="pr-field"><label for="{{ form.q.id_for_label }}">{{ form.q.label }}</label>{{ form.q }}</div>
+        <div class="pr-field"><label for="{{ form.state.id_for_label }}">State</label>{{ form.state }}</div>
+        <div class="pr-field"><label for="{{ form.level.id_for_label }}">{{ form.level.label }}</label>{{ form.level }}</div>
+        <div class="pr-field"><label for="{{ form.specialization.id_for_label }}">Specialization</label>{{ form.specialization }}</div>
+        <div class="pr-field" style="display:flex; gap:.5rem;">
+            <button type="submit" class="btn-modern btn-primary-modern"><span class="material-icons">search</span> Search</button>
+            {% if request.GET %}<a href="{% url 'profiles:directory' %}" class="btn-modern btn-outline-modern">Clear</a>{% endif %}
+        </div>
+    </div></form>
+
+    <p style="color:#616161; margin:0;">{{ page.paginator.count }} member{{ page.paginator.count|pluralize }}</p>
+    {% if page.object_list %}
+    <div class="pr-cards">
+        {% for profile in page.object_list %}{% include 'profiles/_card.html' %}{% endfor %}
+    </div>
+    {% else %}
+    <p style="color:#616161;">No members match that search.</p>
+    {% endif %}
+
+    {% if page.has_other_pages %}
+    <nav aria-label="Pages" style="display:flex; justify-content:center; gap:.5rem;">
+        {% if page.has_previous %}<a class="btn-modern btn-outline-modern" href="?{% if query %}{{ query }}&{% endif %}page={{ page.previous_page_number }}">Previous</a>{% endif %}
+        <span style="align-self:center; color:#616161;">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+        {% if page.has_next %}<a class="btn-modern btn-outline-modern" href="?{% if query %}{{ query }}&{% endif %}page={{ page.next_page_number }}">Next</a>{% endif %}
+    </nav>
+    {% endif %}
+</div>
+</section>
+{% endblock %}

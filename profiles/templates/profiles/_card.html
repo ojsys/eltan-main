@@ -1,0 +1,7 @@
+{# A member in the directory. #}
+<a href="{{ profile.get_absolute_url }}" class="card-modern pr-card">
+    {% include 'profiles/_avatar.html' with profile=profile %}
+    <h3>{{ profile.full_name }}</h3>
+    {% if profile.headline %}<p>{{ profile.headline|truncatechars:90 }}</p>{% endif %}
+    {% if profile.state %}{% if profile.state_visibility == 'public' or level >= 1 and profile.state_visibility == 'members' %}<p><span class="material-icons" style="font-size:14px; vertical-align:-2px; color:#E67918;" aria-hidden="true">place</span> {{ profile.state_label }}</p>{% endif %}{% endif %}
+</a>

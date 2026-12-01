@@ -1,0 +1,8 @@
+{% extends 'profiles/emails/base.html' %}
+{% block subject %}New connection request{% endblock %}
+{% block heading %}{{ sender.first_name }} {{ sender.last_name }} wants to connect{% endblock %}
+{% block body %}
+<p style="margin:0 0 16px;"><strong>{{ sender.first_name }} {{ sender.last_name }}</strong>{% if sender_profile.headline %}, {{ sender_profile.headline }},{% endif %} has asked to connect with you on ELTAN.</p>
+{% endblock %}
+{% block button_url %}{{ connections_url }}{% endblock %}
+{% block button %}Accept or decline{% endblock %}

@@ -71,6 +71,7 @@ INSTALLED_APPS = [
     'journal',
     'events',
     'portfolio',
+    'profiles',
 ]
 
 MIDDLEWARE = [
@@ -105,6 +106,7 @@ TEMPLATES = [
                 'core.context_processors.site_settings',
                 'core.context_processors.social_links',
                 'journal.context_processors.journal_chrome',
+                'profiles.context_processors.network',
             ],
         },
     },
