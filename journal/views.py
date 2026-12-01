@@ -297,20 +297,12 @@ def submission_detail(request, pk):
     if submission.submitter != request.user and not JournalRole.is_editor(request.user):
         raise Http404('No such submission.')
 
-    shared_reviews = []
-    for decision in submission.decisions.filter(share_reviews_with_author=True):
-        shared_reviews += list(
-            submission.review_assignments.filter(
-                round=decision.round, status=ReviewAssignment.SUBMITTED,
-            )
-        )
-
     return render(request, 'journal/submission_detail.html', journal_context(
         nav='mine',
         submission=submission,
         events=submission.events.filter(is_public=True).select_related('actor'),
         decisions=submission.decisions.select_related('editor'),
-        shared_reviews=shared_reviews,
+        shared_reviews=submission.shared_reviews(),
         can_revise=submission.awaiting_author,
     ))
 

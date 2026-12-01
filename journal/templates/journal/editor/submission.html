@@ -242,7 +242,7 @@
         </div>
         {% endif %}
 
-        {% if can_publish %}
+        {% if show_production or can_publish %}
         <div class="jeltan-card">
             <h3 style="font-size:1rem; font-weight:700;">Production</h3>
 
@@ -273,6 +273,7 @@
             </div>
             {% endif %}
 
+            {% if can_publish %}
             {% if submission.status != 'proof_approved' and not article %}
             <div class="jeltan-alert jeltan-alert-warn" style="font-size:.82rem;">
                 The author has not approved a proof yet. You can still publish, but the proof is their only
@@ -283,6 +284,15 @@
             <a href="{% url 'journal:publish' submission.pk %}" class="jeltan-btn" style="width:100%; text-align:center;">
                 {% if article %}Edit the published article{% else %}Publish this article{% endif %}
             </a>
+            {% elif submission.status == 'accepted' %}
+            <p class="jeltan-muted" style="font-size:.82rem; margin:0;">
+                Production opens once the article processing charge is paid or waived.
+            </p>
+            {% else %}
+            <p class="jeltan-muted" style="font-size:.82rem; margin:0;">
+                The Editor-in-Chief or Managing Editor publishes the article.
+            </p>
+            {% endif %}
         </div>
         {% endif %}
 

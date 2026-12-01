@@ -1463,17 +1463,28 @@ class PortalTests(JournalTestCase):
         self.assertEqual(self.client.get(self.url()).status_code, 200)
 
     def test_a_site_administrator_reaches_the_portal_without_a_journal_role(self):
-        """Admins hold the journal's records whether or not anyone gave them a role."""
+        """Superusers hold the journal's records whether or not anyone gave them a role."""
         admin_user = CustomUser.objects.create_user(
             email='admin@example.com', password='pw-for-tests-only',
             first_name='Ngozi', last_name='Adaora',
         )
         admin_user.is_staff = True
+        admin_user.is_superuser = True
         admin_user.save()
 
         self.assertFalse(JournalRole.objects.filter(user=admin_user).exists())
         self.client.force_login(admin_user)
         self.assertEqual(self.client.get(self.url()).status_code, 200)
+
+    def test_website_staff_are_not_journal_editors(self):
+        """JL-T2: is_staff is for website work (events, content), not the journal."""
+        staff = CustomUser.objects.create_user(
+            email='events@example.com', password='pw-for-tests-only', is_staff=True,
+        )
+        self.assertFalse(JournalRole.is_editor(staff))
+        self.assertFalse(JournalRole.is_chief(staff))
+        self.client.force_login(staff)
+        self.assertEqual(self.client.get(self.url()).status_code, 404)
 
     def test_the_portal_lists_work_waiting_on_the_editorial_office(self):
         self.make_submission()  # awaiting screening
@@ -1738,6 +1749,7 @@ class DirectPublicationTests(JournalTestCase):
             first_name='Ngozi', last_name='Adaora',
         )
         admin_user.is_staff = True
+        admin_user.is_superuser = True
         admin_user.save()
         self.client.force_login(admin_user)
 
@@ -4013,3 +4025,124 @@ class BookletViewTests(BookletTestCase):
         self.assertContains(page, 'Build booklet')
         self.assertContains(page, 'Save order')
         self.assertContains(page, 'a JELTAN cover is generated')
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class ReviewConfidentialityTests(JournalTestCase):
+    """The first batch of the JELTAN technical review: JL-T1, T3 and T4."""
+
+    REPORT = 'The argument is clear, but the sample needs describing in far more detail.'
+
+    def setUp(self):
+        super().setUp()
+        self.section_editor = CustomUser.objects.create_user(
+            email='section@example.com', password='pw-for-tests-only', first_name='S', last_name='E',
+        )
+        JournalRole.objects.create(user=self.section_editor, role=JournalRole.EDITOR)
+
+    def reviewed_submission(self):
+        submission = self.make_submission(status=Submission.EDITORIAL_SCREENING)
+        self.pass_screening(submission)
+        self.client.force_login(self.editor_user)
+        self.client.post(reverse('journal:record_decision', args=[submission.pk]), {
+            'decision': EditorialDecision.SEND_FOR_REVIEW,
+            'letter_to_author': 'Sending out.',
+            'share_reviews_with_author': 'on',
+        })
+        report = self.invite_reviewer(submission)
+        report.status = ReviewAssignment.SUBMITTED
+        report.recommendation = ReviewAssignment.REJECT
+        report.comments_to_author = self.REPORT
+        report.completed_at = timezone.now()
+        report.save()
+        return submission, report
+
+    def author_page(self, submission):
+        self.client.force_login(self.author)
+        return self.client.get(reverse('journal:submission_detail', args=[submission.pk]))
+
+    # JL-T1 ---------------------------------------------------------------
+    def test_sending_for_review_never_releases_reports(self):
+        submission, _ = self.reviewed_submission()
+        decision = submission.decisions.get()
+        self.assertFalse(decision.share_reviews_with_author)
+        self.assertEqual(submission.shared_reviews(), [])
+        self.assertNotContains(self.author_page(submission), 'sample needs describing')
+
+    def test_a_decision_releases_only_reports_already_in(self):
+        submission, report = self.reviewed_submission()
+        self.client.force_login(self.editor_user)
+        self.client.post(reverse('journal:record_decision', args=[submission.pk]), {
+            'decision': EditorialDecision.MAJOR_REVISION,
+            'letter_to_author': 'Please revise.',
+            'share_reviews_with_author': 'on',
+        })
+        late = self.invite_reviewer(submission, email='late@example.com', name='Dr Late')
+        late.status = ReviewAssignment.SUBMITTED
+        late.comments_to_author = 'A late report that arrived after the decision was sent. ' * 2
+        late.completed_at = timezone.now()
+        late.save()
+
+        self.assertEqual(submission.shared_reviews(), [report])
+        page = self.author_page(submission)
+        self.assertContains(page, 'sample needs describing', count=1)
+        self.assertNotContains(page, 'A late report')
+
+    # JL-T2 is in PortalTests.test_website_staff_are_not_journal_editors.
+
+    # JL-T3 ---------------------------------------------------------------
+    def test_a_paper_under_review_cannot_be_published(self):
+        submission, _ = self.reviewed_submission()
+        self.client.force_login(self.editor_user)
+        response = self.client.post(reverse('journal:publish', args=[submission.pk]), {})
+        self.assertRedirects(response, reverse('journal:editor_submission', args=[submission.pk]))
+        self.assertFalse(Article.objects.exists())
+
+    def test_an_accepted_paper_with_the_charge_unpaid_cannot_be_published(self):
+        submission = self.make_submission(status=Submission.ACCEPTED, apc_status=Submission.APC_PENDING)
+        self.client.force_login(self.editor_user)
+        response = self.client.get(reverse('journal:publish', args=[submission.pk]))
+        self.assertEqual(response.status_code, 302)
+
+    def test_only_chiefs_publish(self):
+        submission = self.make_submission(status=Submission.PROOF_APPROVED)
+        self.client.force_login(self.section_editor)
+        self.assertEqual(self.client.get(reverse('journal:publish', args=[submission.pk])).status_code, 404)
+        page = self.client.get(reverse('journal:editor_submission', args=[submission.pk]))
+        self.assertNotContains(page, reverse('journal:publish', args=[submission.pk]))
+
+        self.client.force_login(self.editor_user)
+        self.assertEqual(self.client.get(reverse('journal:publish', args=[submission.pk])).status_code, 200)
+
+    # JL-T4 ---------------------------------------------------------------
+    def test_an_editor_cannot_handle_their_own_paper(self):
+        own = self.make_submission(submitter=self.section_editor)
+        self.client.force_login(self.section_editor)
+        self.assertEqual(self.client.get(reverse('journal:editor_submission', args=[own.pk])).status_code, 403)
+        response = self.client.post(reverse('journal:record_decision', args=[own.pk]), {
+            'decision': EditorialDecision.DESK_REJECT, 'letter_to_author': 'x',
+        })
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(own.decisions.exists())
+
+    def test_a_co_author_is_conflicted_too(self):
+        submission, report = self.reviewed_submission()
+        SubmissionAuthor.objects.create(
+            submission=submission, first_name='S', last_name='E', email='SECTION@example.com',
+        )
+        self.client.force_login(self.section_editor)
+        self.assertEqual(self.client.get(reverse('journal:editor_submission', args=[submission.pk])).status_code, 403)
+        self.assertEqual(self.client.post(reverse('journal:remind_reviewer', args=[report.pk])).status_code, 403)
+
+        queue = self.client.get(reverse('journal:editor_dashboard'), {'status': 'all'})
+        self.assertNotIn(submission, list(queue.context['submissions']))
+        portal = self.client.get(reverse('journal:editor_portal'))
+        self.assertNotContains(portal, submission.manuscript_id)
+
+    def test_a_conflicted_editor_cannot_be_assigned(self):
+        own = self.make_submission(submitter=self.section_editor)
+        role = JournalRole.objects.get(user=self.section_editor)
+        self.client.force_login(self.editor_user)
+        self.client.post(reverse('journal:assign_editor', args=[own.pk]), {'editor': role.pk})
+        own.refresh_from_db()
+        self.assertIsNone(own.handling_editor)

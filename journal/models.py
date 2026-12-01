@@ -194,14 +194,14 @@ class JournalRole(models.Model):
 
     @staticmethod
     def is_site_admin(user):
-        """Site administrators, who reach the journal through the Django admin.
+        """Superusers, who hold the journal's records whatever their roles.
 
-        They hold the journal's records whether or not anyone remembered to give
-        them a JournalRole row, so they get in on the strength of that alone.
+        Only superusers: ``is_staff`` is handed out for unrelated website work
+        (event managers, content editors), and it must not quietly make someone
+        an editor-in-chief who can read confidential reviews and publish.
+        Everyone else needs an active JournalRole.
         """
-        return bool(
-            user and user.is_authenticated and (user.is_superuser or user.is_staff)
-        )
+        return bool(user and user.is_authenticated and user.is_superuser)
 
     @staticmethod
     def is_editor(user):
@@ -574,6 +574,46 @@ class Submission(models.Model):
         self.save(update_fields=[
             'apc_status', 'apc_reference', 'apc_paid_at', 'status', 'updated_at',
         ])
+
+    def has_conflict(self, user):
+        """Whether this person is an author of the manuscript.
+
+        An editor who wrote the paper must not handle it: the editor's page
+        names the reviewers and shows their confidential comments, and the
+        decision would be the author's own.
+        """
+        if not user or not user.is_authenticated:
+            return False
+        if self.submitter_id == user.pk:
+            return True
+        return bool(user.email) and self.authors.filter(email__iexact=user.email).exists()
+
+    def shared_reviews(self):
+        """The reports the author may read: those released with a decision.
+
+        Only judgement decisions release reviews, and only the reports that were
+        in when the decision was made. Sending a paper out for review is not a
+        decision the author hears about, so it can never release a report, and a
+        report that arrives after a decision waits for the next one.
+        """
+        shared = []
+        seen = set()
+        decisions = self.decisions.filter(share_reviews_with_author=True).exclude(
+            decision__in=EditorialDecision.INTERNAL_DECISIONS,
+        ).order_by('decided_at')
+        for decision in decisions:
+            reports = self.review_assignments.filter(
+                round=decision.round,
+                status=ReviewAssignment.SUBMITTED,
+            ).filter(
+                # Reports entered by hand in the admin may have no timestamp.
+                models.Q(completed_at__lte=decision.decided_at) | models.Q(completed_at__isnull=True),
+            ).order_by('completed_at', 'pk')
+            for report in reports:
+                if report.pk not in seen:
+                    seen.add(report.pk)
+                    shared.append(report)
+        return shared
 
     def log(self, event, actor=None, note='', is_public=True):
         """Append to the manuscript's history.
@@ -963,6 +1003,10 @@ class EditorialDecision(models.Model):
     AUTHOR_ACTION_DECISIONS = [
         MINOR_REVISION, MAJOR_REVISION, ACCEPT_WITH_CHANGES, RETURN_TO_AUTHOR,
     ]
+
+    # Internal moves: the paper changes desk, the author is not written to, and
+    # no reviewer's report is released to them.
+    INTERNAL_DECISIONS = [SEND_FOR_REVIEW, ANOTHER_ROUND]
 
     # Available at every open stage: a paper can always be returned, rejected
     # outright or withdrawn, whatever point it has reached.

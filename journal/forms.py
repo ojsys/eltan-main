@@ -505,6 +505,12 @@ class DecisionForm(BootstrapFormMixin, forms.ModelForm):
             'letter_to_author': 'Decision letter to the author',
             'share_reviews_with_author': "Include the reviewers' comments to the author",
         }
+        help_texts = {
+            'share_reviews_with_author': (
+                'Only with a decision the author receives. Sending a paper for review never '
+                "releases reports, and a report that arrives later waits for the next decision."
+            ),
+        }
 
     def __init__(self, *args, submission=None, **kwargs):
         self.submission = submission
