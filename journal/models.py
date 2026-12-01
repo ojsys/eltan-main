@@ -1120,6 +1120,50 @@ class EditorialDecision(models.Model):
         return self.decision in self.AUTHOR_ACTION_DECISIONS
 
 
+class UndeliveredEmail(models.Model):
+    """An email to the author that failed, kept until it is resent (JL-T9).
+
+    A decision letter that never arrived looks, from the author's side, like a
+    journal that never decided. Each failure stays on the manuscript page with
+    a Resend button until a later attempt gets through.
+    """
+
+    SUBMISSION_RECEIVED = 'submission_received'
+    SCREENING_PASSED = 'screening_passed'
+    RETURNED = 'returned'
+    DECISION = 'decision'
+    ACCEPTANCE = 'acceptance'
+    APC_RECEIPT = 'apc_receipt'
+    PROOF = 'proof'
+    PUBLISHED = 'published'
+
+    KIND_CHOICES = [
+        (SUBMISSION_RECEIVED, 'Submission received'),
+        (SCREENING_PASSED, 'Passed screening'),
+        (RETURNED, 'Returned for correction'),
+        (DECISION, 'Decision letter'),
+        (ACCEPTANCE, 'Acceptance and APC invoice'),
+        (APC_RECEIPT, 'APC receipt'),
+        (PROOF, 'Proof for approval'),
+        (PUBLISHED, 'Article published'),
+    ]
+
+    submission = models.ForeignKey(Submission, on_delete=models.CASCADE, related_name='undelivered_emails')
+    kind = models.CharField(max_length=30, choices=KIND_CHOICES)
+    # The decision, screening report or proof the email is about, where there is one.
+    object_id = models.PositiveIntegerField(null=True, blank=True)
+    error = models.TextField(blank=True)
+    attempts = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.submission.manuscript_id} — {self.get_kind_display()}'
+
+
 class SubmissionEvent(models.Model):
     """The manuscript's history, in order.
 

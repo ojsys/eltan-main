@@ -22,6 +22,25 @@
             <div class="jeltan-muted" style="margin-top:.8rem;"><strong>Keywords:</strong> {{ submission.keywords }}</div>
         </div>
 
+        {% if undelivered %}
+        <div class="jeltan-card" style="border-color:#fecaca; background:#fef2f2;" role="alert">
+            <h3 style="font-size:1rem; font-weight:700; color:#991b1b;">Emails the author did not receive</h3>
+            {% for failure in undelivered %}
+            <div style="display:flex; gap:.8rem; align-items:center; justify-content:space-between; padding:.6rem 0; border-top:1px solid #fecaca;">
+                <div style="font-size:.86rem;">
+                    <strong>{{ failure.get_kind_display }}</strong>
+                    <span class="jeltan-muted">· {{ failure.created_at|date:"j M Y, H:i" }}{% if failure.attempts > 1 %} · {{ failure.attempts }} attempts{% endif %}</span>
+                    {% if failure.error %}<div class="jeltan-muted" style="font-size:.8rem;">{{ failure.error|truncatechars:160 }}</div>{% endif %}
+                </div>
+                <form method="post" action="{% url 'journal:resend_email' failure.pk %}">
+                    {% csrf_token %}
+                    <button type="submit" class="jeltan-btn-ghost jeltan-btn-sm">Resend</button>
+                </form>
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+
         {% if may_screen %}
         <div class="jeltan-card" style="border-color:#fcd9a8; background:#fffdf7;">
             <h3 style="font-size:1rem; font-weight:700; color:#92400e;">Awaiting administrative screening</h3>

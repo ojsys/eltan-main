@@ -33,6 +33,7 @@ from journal.models import (
     Submission,
     SubmissionAuthor,
     SubmissionFile,
+    UndeliveredEmail,
 )
 
 
@@ -4276,3 +4277,93 @@ class AccountDeletionTests(JournalTestCase):
         self.client.force_login(self.editor_user)
         page = self.client.get(reverse('journal:editor_submission', args=[submission.pk]))
         self.assertEqual(page.status_code, 200)
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class EmailDeliveryTests(JournalTestCase):
+    """JL-T9: a failed author email is reported, kept, and can be resent."""
+
+    def decide(self, submission):
+        self.client.force_login(self.editor_user)
+        return self.client.post(reverse('journal:record_decision', args=[submission.pk]), {
+            'decision': EditorialDecision.DESK_REJECT,
+            'letter_to_author': 'Thank you, but this is outside our scope.',
+        }, follow=True)
+
+    def test_a_failed_decision_letter_warns_the_editor_and_is_kept(self):
+        submission = self.make_submission()
+        with patch('journal.emails.send_now', return_value=(False, 'SMTP connection refused')):
+            page = self.decide(submission)
+
+        self.assertContains(page, 'the email to the author failed (SMTP connection refused)')
+        failure = submission.undelivered_emails.get()
+        self.assertEqual(failure.kind, UndeliveredEmail.DECISION)
+        self.assertContains(page, 'Emails the author did not receive')
+        self.assertTrue(submission.events.filter(is_public=False, event__contains='not delivered').exists())
+
+    def test_resend_delivers_it_and_clears_the_warning(self):
+        submission = self.make_submission()
+        with patch('journal.emails.send_now', return_value=(False, 'timeout')):
+            self.decide(submission)
+        failure = submission.undelivered_emails.get()
+
+        with patch('journal.emails.send_now', return_value=(False, 'timeout again')):
+            self.client.post(reverse('journal:resend_email', args=[failure.pk]))
+        failure.refresh_from_db()
+        self.assertEqual(failure.attempts, 2)
+        self.assertIsNone(failure.delivered_at)
+
+        mail.outbox = []
+        self.client.post(reverse('journal:resend_email', args=[failure.pk]))
+        failure.refresh_from_db()
+        self.assertIsNotNone(failure.delivered_at)
+        self.assertIn('outside our scope', mail.outbox[0].body)
+        page = self.client.get(reverse('journal:editor_submission', args=[submission.pk]))
+        self.assertNotContains(page, 'Emails the author did not receive')
+
+    def test_a_sent_letter_leaves_no_record(self):
+        submission = self.make_submission()
+        self.decide(submission)
+        self.assertFalse(submission.undelivered_emails.exists())
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class PublishedEmailTests(JournalTestCase):
+    """JL-T11: only the first publication emails the author."""
+
+    def publish(self, submission, title):
+        self.client.force_login(self.editor_user)
+        return self.client.post(reverse('journal:publish', args=[submission.pk]), {
+            'title': title, 'abstract': submission.abstract, 'keywords': submission.keywords,
+            'pdf': SimpleUploadedFile('article.pdf', b'%PDF-1.4', content_type='application/pdf'),
+            'licence': 'CC BY 4.0', 'is_published': 'on',
+            'authors-TOTAL_FORMS': '1', 'authors-INITIAL_FORMS': '0',
+            'authors-MIN_NUM_FORMS': '1', 'authors-MAX_NUM_FORMS': '1000',
+            'authors-0-first_name': 'Ada', 'authors-0-last_name': 'Obi',
+        })
+
+    def test_a_correction_does_not_re_announce_the_article(self):
+        submission = self.make_submission(status=Submission.PROOF_APPROVED, apc_status=Submission.APC_WAIVED)
+        self.publish(submission, submission.title)
+        self.assertEqual(sum('Published' in m.subject for m in mail.outbox), 1)
+
+        article = Article.objects.get()
+        data = {'title': 'Corrected title', 'abstract': submission.abstract, 'keywords': submission.keywords,
+                'licence': 'CC BY 4.0', 'is_published': 'on',
+                'authors-TOTAL_FORMS': '1', 'authors-INITIAL_FORMS': '1',
+                'authors-MIN_NUM_FORMS': '1', 'authors-MAX_NUM_FORMS': '1000',
+                'authors-0-id': article.authors.get().pk, 'authors-0-article': article.pk,
+                'authors-0-first_name': 'Ada', 'authors-0-last_name': 'Obi'}
+        self.client.post(reverse('journal:publish', args=[submission.pk]), data)
+        article.refresh_from_db()
+        self.assertEqual(article.title, 'Corrected Title')
+        self.assertEqual(sum('Published' in m.subject for m in mail.outbox), 1)
+
+
+class HealthCheckTests(TestCase):
+    """JL-T10: something an uptime monitor can poll."""
+
+    def test_health_answers_ok(self):
+        response = self.client.get('/healthz/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b'ok')

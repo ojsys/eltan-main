@@ -65,6 +65,7 @@ urlpatterns += [
     path('editor/submissions/<int:pk>/publish/', editor_views.publish, name='publish'),
     path('editor/reviews/<int:pk>/resend/', editor_views.resend_invitation, name='resend_invitation'),
     path('editor/reviews/<int:pk>/remind/', editor_views.remind_reviewer, name='remind_reviewer'),
+    path('editor/emails/<int:pk>/resend/', editor_views.resend_email, name='resend_email'),
     path('editor/reviews/<int:pk>/cancel/', editor_views.cancel_review, name='cancel_review'),
     path('editor/articles/', editor_views.article_list, name='editor_articles'),
     path('editor/articles/new/', editor_views.article_create, name='article_create'),

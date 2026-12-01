@@ -10,7 +10,7 @@ import logging
 from django.db import transaction
 
 from . import emails
-from .models import JournalSettings, Submission
+from .models import JournalSettings, Submission, UndeliveredEmail
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +72,9 @@ def record_apc_payment(submission, transaction_data, request=None, source='brows
             'Article processing charge paid'
             + (' (confirmed by Paystack)' if source == 'webhook' else '')
         )
-        transaction.on_commit(lambda: emails.send_apc_receipt(submission, request))
+        transaction.on_commit(
+            lambda: emails.deliver(submission, UndeliveredEmail.APC_RECEIPT, request=request)
+        )
 
     return PAID
 

@@ -47,6 +47,7 @@ from .models import (
     Submission,
     SubmissionEvent,
     SubmissionFile,
+    UndeliveredEmail,
 )
 from .views import journal_context
 
@@ -201,6 +202,7 @@ def _submission_context(submission_row, decision_form=None, user=None):
             submission_row.status in PUBLISHABLE_STATUSES and JournalRole.is_chief(user)
         ),
         article=getattr(submission_row, 'article', None),
+        undelivered=submission_row.undelivered_emails.filter(delivered_at__isnull=True),
     )
 
 
@@ -225,6 +227,19 @@ def _may_screen(submission_row):
         submission_row.status in SCREENING_ENTRY_STATUSES + SCREENING_CATCH_UP_STATUSES
         and not submission_row.is_screened
     )
+
+
+def _told_author(request, result, done):
+    """Report an editorial step, and say so plainly when the author was not emailed."""
+    ok, error = result
+    if ok:
+        messages.success(request, done)
+    else:
+        messages.warning(
+            request,
+            f'{done} But the email to the author failed ({error}). '
+            'It is listed on the manuscript page so you can resend it.',
+        )
 
 
 def _refuse_outside_production(request, submission_row):
@@ -280,11 +295,11 @@ def screen(request, pk):
             )
 
         if passed:
-            emails.send_screening_passed(submission_row, request)
-            messages.success(request, 'Screening passed — the manuscript is ready for an editorial decision.')
+            _told_author(request, emails.deliver(submission_row, UndeliveredEmail.SCREENING_PASSED, request=request),
+                         'Screening passed — the manuscript is ready for an editorial decision.')
         else:
-            emails.send_returned_to_author(submission_row, report, request)
-            messages.success(request, 'Returned to the author with your notes.')
+            _told_author(request, emails.deliver(submission_row, UndeliveredEmail.RETURNED, report.pk, request),
+                         'Returned to the author with your notes.')
         return redirect('journal:editor_submission', pk=pk)
 
     return render(request, 'journal/editor/screen.html', journal_context(
@@ -350,14 +365,8 @@ def send_proof(request, pk):
             submission_row.save(update_fields=['status', 'updated_at'])
             submission_row.log(f'Proof v{proof.version} sent to the author', actor=request.user)
 
-        ok, error = emails.send_proof_to_author(proof, request)
-        if ok:
-            messages.success(request, 'The proof has been sent to the author for approval.')
-        else:
-            messages.warning(
-                request,
-                f'The proof was saved, but the email failed: {error}. The author has not been told.',
-            )
+        _told_author(request, emails.deliver(submission_row, UndeliveredEmail.PROOF, proof.pk, request),
+                     'The proof has been saved and sent to the author for approval.')
         return redirect('journal:editor_submission', pk=pk)
 
     return render(request, 'journal/editor/proof.html', journal_context(
@@ -545,19 +554,15 @@ def record_decision(request, pk):
                 ):
                     assignment.cancel()
 
-        reviews = list(
-            submission_row.review_assignments.filter(
-                round=decision.round, status=ReviewAssignment.SUBMITTED,
-            )
-        )
+        done = f'Decision recorded: {decision.get_decision_display()}.'
         # Sending a paper for review is an internal move — the author is told
         # when the outcome arrives, not every time it changes desk.
         if decision.decision == EditorialDecision.ACCEPT and submission_row.apc_is_due:
-            emails.send_acceptance_with_apc(submission_row, request)
+            _told_author(request, emails.deliver(submission_row, UndeliveredEmail.ACCEPTANCE, request=request), done)
         elif decision.decision not in EditorialDecision.INTERNAL_DECISIONS:
-            emails.send_decision(submission_row, decision, reviews, request)
-
-        messages.success(request, f'Decision recorded: {decision.get_decision_display()}.')
+            _told_author(request, emails.deliver(submission_row, UndeliveredEmail.DECISION, decision.pk, request), done)
+        else:
+            messages.success(request, done)
         return redirect('journal:editor_submission', pk=pk)
 
     messages.error(request, 'Please correct the decision form.')
@@ -565,6 +570,20 @@ def record_decision(request, pk):
         request, 'journal/editor/submission.html',
         _submission_context(submission_row, decision_form=form, user=request.user),
     )
+
+
+@editor_required
+def resend_email(request, pk):
+    """Try an author email that failed again (JL-T9)."""
+    failure = get_object_or_404(UndeliveredEmail.objects.select_related('submission'), pk=pk)
+    _refuse_conflict(request, failure.submission)
+    if request.method == 'POST' and failure.delivered_at is None:
+        ok, error = emails.deliver(failure.submission, failure.kind, failure.object_id, request)
+        if ok:
+            messages.success(request, f'{failure.get_kind_display()} sent.')
+        else:
+            messages.error(request, f'It failed again: {error}')
+    return redirect('journal:editor_submission', pk=failure.submission_id)
 
 
 @editor_required
@@ -607,6 +626,9 @@ def publish(request, pk):
         )
         return redirect('journal:editor_submission', pk=pk)
     article = getattr(submission_row, 'article', None)
+    # Read before the form touches the instance: only the first publication
+    # emails the author, never a later correction (JL-T11).
+    was_published = bool(article and article.pk and article.is_published)
 
     if article is None:
         article = Article(
@@ -657,9 +679,11 @@ def publish(request, pk):
                 submission_row.save(update_fields=['status', 'updated_at'])
                 submission_row.log('Published', actor=request.user)
 
-        if published_article.is_published:
-            emails.send_published(published_article, request)
-            messages.success(request, 'The article is published and the author has been told.')
+        if published_article.is_published and not was_published:
+            _told_author(request, emails.deliver(submission_row, UndeliveredEmail.PUBLISHED, request=request),
+                         'The article is published and the author has been told.')
+        elif published_article.is_published:
+            messages.success(request, 'Correction saved. The author was not emailed again.')
         else:
             messages.success(request, 'Saved. The article is not public until you tick "Publish now".')
         return redirect('journal:editor_submission', pk=pk)
@@ -1118,7 +1142,7 @@ def article_create(request):
         typeset.typeset(saved)
 
         if saved.is_published and form.cleaned_data.get('notify_authors'):
-            emails.send_published(saved, request)
+            _announce_published(request, saved)
         messages.success(
             request,
             f'"{saved.title[:60]}" published.' if saved.is_published
@@ -1136,6 +1160,17 @@ def article_create(request):
     return render(request, 'journal/editor/article_form.html', journal_context(
         nav='editor', form=form, formset=formset, article=None,
     ))
+
+
+def _announce_published(request, article):
+    """Email the author that the article is live; warn the editor if it fails."""
+    if article.submission_id:
+        ok, error = emails.deliver(article.submission, UndeliveredEmail.PUBLISHED, request=request)
+    else:
+        ok, error = emails.send_published(article, request)
+    if not ok:
+        messages.warning(request, f'The "published" email to the author failed ({error}).')
+    return ok
 
 
 @chief_required
@@ -1176,8 +1211,8 @@ def article_edit(request, pk):
         # Only on the transition: editing the pages of a live article must not
         # email its authors again.
         if saved.is_published and not was_published and form.cleaned_data.get('notify_authors'):
-            emails.send_published(saved, request)
-            messages.success(request, 'The article is published and the authors have been told.')
+            if _announce_published(request, saved):
+                messages.success(request, 'The article is published and the authors have been told.')
         else:
             messages.success(request, 'Saved.')
         return redirect('journal:editor_articles')

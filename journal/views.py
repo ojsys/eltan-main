@@ -35,6 +35,7 @@ from .models import (
     Section,
     Submission,
     SubmissionFile,
+    UndeliveredEmail,
 )
 
 logger = logging.getLogger(__name__)
@@ -227,7 +228,7 @@ def submit(request):
 
             submission.log('Manuscript submitted', actor=request.user)
 
-        emails.send_submission_received(submission, request)
+        emails.deliver(submission, UndeliveredEmail.SUBMISSION_RECEIVED, request=request)
         emails.send_editors_new_submission(submission, request)
 
         messages.success(
