@@ -20,10 +20,14 @@ from membership.models import Events, Subscription
 from . import services
 from .models import (
     MAX_CODE_ATTEMPTS,
+    CertificateLog,
+    CertificateTemplate,
     EventCertificate,
     EventQuestion,
     EventRegistration,
     EventSetup,
+    EventSpeaker,
+    EventType,
 )
 
 SECRET = 'sk_test_events'
@@ -97,9 +101,11 @@ class SetupTests(EventTestCase):
         with self.assertRaises(services.RegistrationError):
             self.register_guest()
 
-    def test_registration_closes_when_full(self):
+    def test_registration_closes_when_full_without_a_waitlist(self):
         self.event.capacity = 1
         self.event.save()
+        self.setup.waitlist_enabled = False
+        self.setup.save()
         self.register_guest('one@example.com')
         with self.assertRaisesMessage(services.RegistrationError, 'fully booked'):
             self.register_guest('two@example.com')
@@ -373,7 +379,7 @@ class CertificateTests(EventTestCase):
 
     def test_an_unknown_id_is_not_found(self):
         response = self.client.get(reverse('events:verify_certificate', args=['ELTAN-EVT-2026-NOPE00']))
-        self.assertContains(response, 'No certificate found')
+        self.assertContains(response, 'Not valid: no certificate found')
 
     def test_the_linkedin_link_carries_the_certificate(self):
         from urllib.parse import parse_qs, urlparse
@@ -428,3 +434,408 @@ class AdminTests(EventTestCase):
         response = self.client.get(reverse('admin:membership_events_change', args=[self.event.pk]))
         self.assertContains(response, 'Post-event activity')
         self.assertContains(response, 'Activity questions')
+
+
+# --- 2027 PRD, Feature 1 -------------------------------------------------------
+
+
+class EventDetailsTests(EventTestCase):
+    """EV-1, EV-2: type, mode, status and speakers."""
+
+    def test_the_event_types_are_seeded(self):
+        self.assertEqual(
+            list(EventType.objects.values_list('name', flat=True)),
+            ['Webinar', 'Seminar', 'Training', 'Conference', 'Other'],
+        )
+
+    def test_status_follows_the_clock_and_the_switches(self):
+        now = timezone.now()
+        self.setup.starts_at = now + timedelta(hours=1)
+        self.setup.ends_at = now + timedelta(hours=3)
+        self.setup.save()
+        self.assertEqual(self.setup.status(now), EventSetup.UPCOMING)
+        self.assertEqual(self.setup.status(now + timedelta(hours=2)), EventSetup.ONGOING)
+        self.assertEqual(self.setup.status(now + timedelta(hours=4)), EventSetup.COMPLETED)
+        self.setup.is_cancelled = True
+        self.assertEqual(self.setup.status(now), EventSetup.CANCELLED)
+        self.event.is_published = False
+        self.assertEqual(self.setup.status(now), EventSetup.DRAFT)
+
+    def test_a_cancelled_event_takes_no_registrations(self):
+        self.setup.is_cancelled = True
+        self.setup.save()
+        with self.assertRaisesMessage(services.RegistrationError, 'cancelled'):
+            self.register_guest()
+
+    def test_the_page_shows_type_mode_and_speakers(self):
+        self.setup.event_type = EventType.objects.get(slug='webinar')
+        self.setup.save()
+        EventSpeaker.objects.create(event=self.event, name='Prof. Funmi Adeyemi', role='University of Lagos')
+        page = self.client.get(reverse('events:detail', args=[self.event.pk]))
+        self.assertContains(page, 'Webinar · Online')
+        self.assertContains(page, 'Prof. Funmi Adeyemi')
+        self.assertContains(page, 'Upcoming')
+        # An online event's link is for registrants only.
+        self.assertNotContains(page, 'zoom.example')
+
+
+class ListingTests(EventTestCase):
+    """EV-3: Upcoming and Past, filtered by type, mode and month."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup.event_type = EventType.objects.get(slug='webinar')
+        self.setup.save()
+        self.past = Events.objects.create(
+            event_title='Assessment for Learning Training', event_date=timezone.now().date() - timedelta(days=30),
+            event_location='Abuja', event_desc='<p>Training.</p>',
+        )
+        EventSetup.objects.create(
+            event=self.past, event_type=EventType.objects.get(slug='training'), mode=EventSetup.IN_PERSON,
+        )
+
+    def titles(self, response, key):
+        return [event.event_title for event in response.context[key]]
+
+    def test_upcoming_and_past_are_separate(self):
+        response = self.client.get(reverse('events'))
+        self.assertEqual(self.titles(response, 'upcoming_events'), [self.event.event_title])
+        self.assertEqual(self.titles(response, 'past_events'), [self.past.event_title])
+        self.assertContains(response, 'Assessment for Learning Training')
+
+    def test_filter_by_type_and_mode(self):
+        response = self.client.get(reverse('events'), {'type': 'training'})
+        self.assertEqual(self.titles(response, 'upcoming_events'), [])
+        self.assertEqual(self.titles(response, 'past_events'), [self.past.event_title])
+        response = self.client.get(reverse('events'), {'mode': 'online'})
+        self.assertEqual(self.titles(response, 'upcoming_events'), [self.event.event_title])
+        self.assertEqual(self.titles(response, 'past_events'), [])
+
+    def test_filter_by_month(self):
+        month = self.past.event_date.strftime('%Y-%m')
+        response = self.client.get(reverse('events'), {'month': month})
+        self.assertEqual(self.titles(response, 'past_events'), [self.past.event_title])
+        self.assertNotIn(self.event.event_title, self.titles(response, 'upcoming_events'))
+
+    def test_a_multi_day_event_still_running_is_upcoming(self):
+        self.past.event_end_date = timezone.now().date() + timedelta(days=1)
+        self.past.save()
+        response = self.client.get(reverse('events'))
+        self.assertIn(self.past.event_title, self.titles(response, 'upcoming_events'))
+
+
+class MembersOnlyTests(EventTestCase):
+    def setUp(self):
+        super().setUp()
+        self.setup.members_only = True
+        self.setup.save()
+
+    def test_a_guest_is_refused(self):
+        with self.assertRaisesMessage(services.RegistrationError, 'ELTAN members'):
+            self.register_guest()
+
+    def test_a_current_member_registers(self):
+        member = self.make_member()
+        registration = services.register(self.event, user=member)[0]
+        self.assertTrue(registration.is_confirmed)
+
+    def test_the_page_asks_guests_to_sign_in(self):
+        page = self.client.get(reverse('events:detail', args=[self.event.pk]))
+        self.assertContains(page, 'Sign in to register')
+
+
+class WaitlistTests(EventTestCase):
+    """EV-4: a full event takes a waitlist; a freed place goes to the first in line."""
+
+    def setUp(self):
+        super().setUp()
+        self.event.capacity = 1
+        self.event.save()
+        self.first = self.register_guest('one@example.com')
+        mail.outbox = []
+
+    def test_a_full_event_waitlists_and_says_so(self):
+        second = self.register_guest('two@example.com')
+        self.assertEqual(second.status, EventRegistration.WAITLISTED)
+        self.assertIsNone(second.ticket_id)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('waitlist', mail.outbox[0].subject)
+
+    def test_registering_again_keeps_the_waitlist_place(self):
+        second = self.register_guest('two@example.com')
+        again = self.register_guest('two@example.com')
+        self.assertEqual(again.pk, second.pk)
+        self.assertEqual(again.waitlisted_at, second.waitlisted_at)
+
+    def test_a_cancellation_confirms_the_first_in_line(self):
+        second = self.register_guest('two@example.com')
+        third = self.register_guest('three@example.com')
+        mail.outbox = []
+        services.cancel(self.first)
+        second.refresh_from_db()
+        third.refresh_from_db()
+        self.assertTrue(second.is_confirmed)
+        self.assertTrue(second.ticket_id)
+        self.assertEqual(third.status, EventRegistration.WAITLISTED)
+        self.assertEqual([m.to for m in mail.outbox], [['two@example.com']])
+
+    def test_a_paid_place_is_offered_once_not_to_everyone(self):
+        self.setup.guest_fee = Decimal('2000')
+        self.setup.save()
+        second = self.register_guest('two@example.com')
+        third = self.register_guest('three@example.com')
+        mail.outbox = []
+        services.cancel(self.first)
+        services.promote_waitlist(self.event)      # a second call must not offer the seat again
+        second.refresh_from_db()
+        third.refresh_from_db()
+        self.assertEqual(second.status, EventRegistration.PENDING)
+        self.assertEqual(third.status, EventRegistration.WAITLISTED)
+        self.assertIn('place has opened', mail.outbox[0].subject)
+
+    def test_a_waitlisted_registrant_cannot_pay(self):
+        self.setup.guest_fee = Decimal('2000')
+        self.setup.save()
+        second = self.register_guest('two@example.com')
+        with patch('events.services.start_payment') as start:
+            response = self.client.post(reverse('events:pay', args=[second.token]))
+        start.assert_not_called()
+        self.assertRedirects(response, second.get_absolute_url())
+
+    def test_an_attendee_leaves_the_waitlist_from_their_page(self):
+        second = self.register_guest('two@example.com')
+        page = self.client.get(second.get_absolute_url())
+        self.assertContains(page, 'On the waitlist')
+        self.assertContains(page, 'Leave the waitlist')
+        self.assertNotContains(page, 'Complete payment')
+        self.client.post(reverse('events:cancel_registration', args=[second.token]))
+        second.refresh_from_db()
+        self.assertEqual(second.status, EventRegistration.CANCELLED)
+
+    def test_a_paid_confirmed_place_is_not_self_cancelled(self):
+        EventRegistration.objects.filter(pk=self.first.pk).update(amount=Decimal('2000'))
+        self.client.post(reverse('events:cancel_registration', args=[self.first.token]))
+        self.first.refresh_from_db()
+        self.assertTrue(self.first.is_confirmed)
+
+
+class ReminderTests(EventTestCase):
+    """EV-5: one reminder, inside the 24 hours before the start."""
+
+    def setUp(self):
+        super().setUp()
+        self.registration = self.register_guest()
+        mail.outbox = []
+
+    def test_only_events_starting_within_a_day_are_due(self):
+        self.setup.starts_at = timezone.now() + timedelta(hours=30)
+        self.setup.save()
+        self.assertEqual(services.due_reminders(), [])
+        self.setup.starts_at = timezone.now() + timedelta(hours=20)
+        self.setup.save()
+        self.assertEqual([r.pk for r in services.due_reminders()], [self.registration.pk])
+
+    def test_the_command_sends_each_reminder_once(self):
+        from django.core.management import call_command
+
+        self.setup.starts_at = timezone.now() + timedelta(hours=20)
+        self.setup.save()
+        call_command('send_event_reminders', stdout=io.StringIO())
+        call_command('send_event_reminders', stdout=io.StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('zoom.example/j/123', mail.outbox[0].body)
+
+    def test_a_cancelled_event_sends_no_reminder(self):
+        self.setup.starts_at = timezone.now() + timedelta(hours=20)
+        self.setup.is_cancelled = True
+        self.setup.save()
+        self.assertEqual(services.due_reminders(), [])
+
+
+class AttendanceTests(EventTestCase):
+    """EV-6, EV-8: attendance first, then certificates, never the other way round."""
+
+    def setUp(self):
+        super().setUp()
+        self.registration = self.register_guest()
+        self.staff = CustomUser.objects.create_superuser(email='admin@example.com', password='pw-for-tests-only')
+        mail.outbox = []
+
+    def test_no_attendance_no_certificate(self):
+        self.assertIsNone(services.issue_certificate(self.registration))
+        self.assertFalse(EventCertificate.objects.exists())
+
+    def test_staff_marking_then_bulk_issue_emails_the_pdf(self):
+        services.mark_attended(self.registration, by=self.staff)
+        issued, emailed = services.issue_certificates(self.event, by=self.staff)
+        self.assertEqual((issued, emailed), (1, 1))
+        certificate = EventCertificate.objects.get()
+        self.assertEqual(certificate.log.get().action, CertificateLog.ISSUED)
+        message = mail.outbox[0]
+        name, content, mimetype = message.attachments[0]
+        self.assertEqual(mimetype, 'application/pdf')
+        self.assertIn(certificate.certificate_id, pdf_text(content))
+        # A second run issues nothing new.
+        self.assertEqual(services.issue_certificates(self.event), (0, 0))
+
+    def test_a_pending_registration_cannot_be_marked(self):
+        self.setup.guest_fee = Decimal('2000')
+        self.setup.save()
+        unpaid = self.register_guest('unpaid@example.com')
+        self.assertFalse(services.mark_attended(unpaid))
+
+    def test_completing_the_activity_is_self_check_in(self):
+        self.open_activity()
+        self.registration = EventRegistration.objects.get(pk=self.registration.pk)
+        certificate = services.complete_activity(
+            self.registration, 'fluency', [(q, 'answer') for q in self.event.questions.all()],
+        )
+        self.registration.refresh_from_db()
+        self.assertEqual(self.registration.attendance_method, EventRegistration.SELF_CHECK_IN)
+        self.assertIsNotNone(certificate)
+
+    def test_door_check_in_by_ticket_id(self):
+        self.client.force_login(self.staff)
+        response = self.client.post(
+            reverse('events:check_in', args=[self.event.pk]), {'ticket_id': self.registration.ticket_id.lower()},
+        )
+        self.assertContains(response, 'is checked in')
+        self.registration.refresh_from_db()
+        self.assertEqual(self.registration.attendance_method, EventRegistration.DOOR)
+        self.assertEqual(self.registration.attendance_marked_by, self.staff)
+        again = self.client.post(
+            reverse('events:check_in', args=[self.event.pk]), {'ticket_id': self.registration.ticket_id},
+        )
+        self.assertContains(again, 'already checked in')
+
+    def test_check_in_needs_permission(self):
+        member = self.make_member('someone@example.com')
+        self.client.force_login(member)
+        response = self.client.get(reverse('events:check_in', args=[self.event.pk]))
+        self.assertEqual(response.status_code, 403)
+
+    def test_an_event_manager_can_check_in(self):
+        from django.contrib.auth.models import Group
+
+        manager = CustomUser.objects.create_user(
+            email='manager@example.com', password='pw-for-tests-only', first_name='E', last_name='M', is_staff=True,
+        )
+        manager.groups.add(Group.objects.get(name='Event managers'))
+        self.client.force_login(manager)
+        response = self.client.get(reverse('events:check_in', args=[self.event.pk]))
+        self.assertEqual(response.status_code, 200)
+
+    def test_admin_bulk_mark_and_issue(self):
+        other = self.register_guest('other@example.com')
+        self.client.force_login(self.staff)
+        changelist = reverse('admin:events_eventregistration_changelist')
+        self.client.post(changelist, {'action': 'mark_attended', '_selected_action': [self.registration.pk]})
+        self.client.post(changelist, {
+            'action': 'issue_certificates', '_selected_action': [self.registration.pk, other.pk],
+        })
+        self.assertEqual(
+            list(EventCertificate.objects.values_list('registration__email', flat=True)), ['guest@example.com'],
+        )
+
+    def test_registrants_export_as_csv(self):
+        services.mark_attended(self.registration, by=self.staff)
+        self.client.force_login(self.staff)
+        response = self.client.post(reverse('admin:membership_events_changelist'), {
+            'action': 'export_registrants', '_selected_action': [self.event.pk],
+        })
+        content = response.content.decode()
+        self.assertIn('guest@example.com', content)
+        self.assertIn('Marked by staff', content)
+
+
+class CertificateDesignTests(EventTestCase):
+    """EV-7, EV-9: per-type templates, and a QR code to the verification page."""
+
+    def setUp(self):
+        super().setUp()
+        self.registration = self.register_guest()
+        services.mark_attended(self.registration)
+        self.certificate = services.issue_certificate(self.registration, email=False)
+
+    def render_text(self):
+        from . import certificates
+        certificate = EventCertificate.objects.get(pk=self.certificate.pk)    # as a fresh request sees it
+        return pdf_text(certificates.render(certificate, 'https://eltan.test/verify/x'))
+
+    def test_the_event_types_template_is_used(self):
+        template = CertificateTemplate.objects.create(name='Training', statement='successfully completed')
+        webinar = EventType.objects.get(slug='webinar')
+        webinar.certificate_template = template
+        webinar.save()
+        self.setup.event_type = webinar
+        self.setup.save()
+        self.assertIn('successfully completed', self.render_text())
+
+    def test_an_events_own_choice_beats_its_type(self):
+        webinar = EventType.objects.get(slug='webinar')
+        webinar.certificate_template = CertificateTemplate.objects.create(name='A', statement='type wording')
+        webinar.save()
+        self.setup.event_type = webinar
+        self.setup.certificate_design = CertificateTemplate.objects.create(name='B', statement='event wording')
+        self.setup.save()
+        self.assertIn('event wording', self.render_text())
+
+    def test_the_certificate_carries_a_qr_code(self):
+        from pypdf import PdfReader
+        from . import certificates
+
+        page = PdfReader(io.BytesIO(certificates.render(self.certificate, 'https://eltan.test/v'))).pages[0]
+        self.assertTrue(page.images)
+        self.assertIn('eltan.test/v', self.render_text())
+
+    def test_verification_lookup_form(self):
+        response = self.client.get(reverse('events:verify_lookup'), {'code': self.certificate.certificate_id})
+        self.assertRedirects(response, self.certificate.get_verify_url())
+        page = self.client.get(reverse('events:verify_lookup'))
+        self.assertContains(page, 'Enter the certificate ID')
+
+
+class RevokeReissueTests(EventTestCase):
+    """EV-11: revoke and reissue from the admin, each with a reason logged."""
+
+    def setUp(self):
+        super().setUp()
+        self.registration = self.register_guest()
+        services.mark_attended(self.registration)
+        self.certificate = services.issue_certificate(self.registration, email=False)
+        self.staff = CustomUser.objects.create_superuser(email='admin@example.com', password='pw-for-tests-only')
+        self.client.force_login(self.staff)
+        self.url = reverse('admin:events_eventcertificate_change', args=[self.certificate.pk])
+        mail.outbox = []
+
+    def post(self, **data):
+        form = {'is_revoked': '', 'reason': '', 'log-TOTAL_FORMS': '1', 'log-INITIAL_FORMS': '1',
+                'log-MIN_NUM_FORMS': '0', 'log-MAX_NUM_FORMS': '1000',
+                'log-0-id': str(self.certificate.log.get().pk), 'log-0-certificate': str(self.certificate.pk)}
+        form.update(data)
+        return self.client.post(self.url, form)
+
+    def test_revoking_needs_a_reason(self):
+        response = self.post(is_revoked='on')
+        self.assertContains(response, 'Give a reason')
+        self.certificate.refresh_from_db()
+        self.assertFalse(self.certificate.is_revoked)
+
+    def test_revoking_is_logged_and_verification_says_not_valid(self):
+        self.post(is_revoked='on', reason='Attendance recorded in error')
+        self.certificate.refresh_from_db()
+        self.assertTrue(self.certificate.is_revoked)
+        entry = self.certificate.log.first()
+        self.assertEqual((entry.action, entry.reason, entry.by), (CertificateLog.REVOKED,
+                         'Attendance recorded in error', self.staff))
+        page = self.client.get(self.certificate.get_verify_url())
+        self.assertContains(page, 'Not valid')
+
+    def test_reissuing_takes_the_corrected_name_and_keeps_the_id(self):
+        EventRegistration.objects.filter(pk=self.registration.pk).update(first_name='Uzo')
+        self.post(reissue='on', reason='Name corrected at the attendee\'s request')
+        self.certificate.refresh_from_db()
+        self.assertEqual(self.certificate.participant_name, 'Uzo Nwankwọ')
+        self.assertEqual(self.certificate.log.first().action, CertificateLog.REISSUED)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertTrue(mail.outbox[0].attachments)

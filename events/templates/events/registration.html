@@ -32,6 +32,10 @@
                     <span class="evt-status good"><span class="material-icons" style="font-size:16px;">check_circle</span> Confirmed</span>
                 {% elif registration.status == 'pending' %}
                     <span class="evt-status warn"><span class="material-icons" style="font-size:16px;">schedule</span> Awaiting payment</span>
+                    {% if registration.waitlisted_at %}<p style="margin:.8rem 0 0; color:#856404;">A place has opened for you from the waitlist. Pay to confirm it — places go to whoever pays first.</p>{% endif %}
+                {% elif registration.status == 'waitlisted' %}
+                    <span class="evt-status warn"><span class="material-icons" style="font-size:16px;">hourglass_top</span> On the waitlist</span>
+                    <p style="margin:.8rem 0 0; color:#616161;">The event is full. We will email you if a place opens{% if registration.amount %}, with a link to pay and confirm it{% else %} and confirm it for you{% endif %}.</p>
                 {% else %}
                     <span class="evt-status muted">{{ registration.get_status_display }}</span>
                 {% endif %}
@@ -39,6 +43,7 @@
                 <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:1.1rem; margin-top:1.2rem;">
                     <div><p class="evt-label">Name</p><p class="evt-value">{{ registration.full_name }}</p></div>
                     {% if registration.ticket_id %}<div><p class="evt-label">Ticket ID</p><p class="evt-ticket">{{ registration.ticket_id }}</p></div>{% endif %}
+                    {% if registration.attended %}<div><p class="evt-label">Attendance</p><p class="evt-value" style="color:#155724;"><span class="material-icons" style="font-size:18px; vertical-align:-3px;">how_to_reg</span> Attended</p></div>{% endif %}
                     {% if registration.amount %}<div><p class="evt-label">Fee</p><p class="evt-value">₦{{ registration.amount|floatformat:"-2" }}{% if registration.paid_at %} · paid{% endif %}</p></div>{% endif %}
                 </div>
 
@@ -51,10 +56,11 @@
                 {% endif %}
 
                 {% if registration.is_confirmed and setup %}
-                    {% if setup.join_link or setup.joining_instructions %}
+                    {% if setup.join_link or setup.joining_instructions or setup.mode != 'online' %}
                     <div style="margin-top:1.4rem; padding-top:1.2rem; border-top:1px solid #EEE;">
                         <p class="evt-label">Joining details</p>
-                        {% if setup.join_link %}
+                        {% if setup.mode != 'online' %}<p style="margin:.2rem 0 .6rem; color:#333;"><span class="material-icons" style="font-size:18px; vertical-align:-3px; color:#E67918;">place</span> {{ event.event_location }}</p>{% endif %}
+                        {% if setup.join_link and setup.mode != 'in_person' %}
                         <a href="{{ setup.join_link }}" target="_blank" rel="noopener" class="btn-modern btn-primary-modern" style="margin:.4rem 0 .6rem;">
                             <span class="material-icons">videocam</span> Join the session
                         </a>
@@ -133,6 +139,16 @@
                 {% endif %}
             </div>
         </div>
+        {% endif %}
+
+        {% if registration.can_cancel %}
+        <form method="post" action="{% url 'events:cancel_registration' registration.token %}" style="text-align:center;"
+              onsubmit="return window.confirm('Cancel this registration?');">
+            {% csrf_token %}
+            <button type="submit" class="btn-modern btn-outline-modern" style="font-size:.85rem;">
+                {% if registration.status == 'waitlisted' %}Leave the waitlist{% else %}Cancel my registration{% endif %}
+            </button>
+        </form>
         {% endif %}
 
         <p style="color:#888; font-size:.85rem; text-align:center;">

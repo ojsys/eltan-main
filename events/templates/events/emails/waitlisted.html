@@ -1,0 +1,7 @@
+{% extends 'events/emails/base.html' %}
+{% block subject %}You are on the waitlist{% endblock %}
+{% block heading %}You are on the waitlist{% endblock %}
+{% block body %}
+<p style="margin:0 0 16px;"><strong>{{ event.event_title }}</strong> is full, so we have put you on the waitlist.</p>
+<p style="margin:0 0 16px;">If a place opens we will email you straight away{% if registration.amount %} with a link to pay and confirm it — places go to whoever pays first{% else %} and confirm it for you{% endif %}. You can leave the waitlist from your registration page at any time.</p>
+{% endblock %}

@@ -10,7 +10,7 @@ import logging
 import requests
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
@@ -20,10 +20,16 @@ from membership.models import Subscription
 
 from .models import (
     MAX_CODE_ATTEMPTS,
+    CertificateLog,
     EventAnswer,
     EventCertificate,
     EventRegistration,
     EventResponse,
+)
+
+MEMBERS_ONLY_MESSAGE = (
+    'This event is for ELTAN members with a current subscription. '
+    'Sign in with your member account, or renew your membership, to register.'
 )
 
 logger = logging.getLogger(__name__)
@@ -57,9 +63,12 @@ def register(event, *, user=None, first_name='', last_name='', email='', phone='
     """Create or resume a registration. Returns (registration, created).
 
     One place per email address per event. Registering again with an address
-    already confirmed returns that registration rather than a second one; an
-    unpaid one is picked up again, at today's price, so an abandoned payment
-    can simply be retried.
+    already confirmed or waitlisted returns that registration rather than a
+    second one; an unpaid one is picked up again, at today's price, so an
+    abandoned payment can simply be retried.
+
+    When the event is full and keeps a waitlist, the registration goes onto
+    the waitlist instead — unpaid, since there is no place yet to pay for.
     """
     setup = event.setup
     reason = setup.registration_closed_reason()
@@ -75,15 +84,24 @@ def register(event, *, user=None, first_name='', last_name='', email='', phone='
         raise RegistrationError('Please give your name and email address.')
 
     is_member = is_current_member(user)
+    if setup.members_only and not is_member:
+        raise RegistrationError(MEMBERS_ONLY_MESSAGE)
+
     existing = EventRegistration.objects.filter(event=event, email=email).first()
-    if existing and existing.status == EventRegistration.CONFIRMED:
+    if existing and existing.status in (EventRegistration.CONFIRMED, EventRegistration.WAITLISTED):
         return existing, False
 
+    # Someone holding a place offered from the waitlist keeps it if they come
+    # back through the form instead of the pay button.
+    holding_offer = bool(existing and existing.status == EventRegistration.PENDING and existing.waitlisted_at)
+    waitlist = setup.is_waitlisting and not holding_offer
     values = {
         'user': user if user and user.is_authenticated else None,
         'first_name': first_name.strip(), 'last_name': last_name.strip(),
         'phone': phone.strip(), 'is_member': is_member,
-        'amount': setup.fee_for(is_member), 'status': EventRegistration.PENDING,
+        'amount': setup.fee_for(is_member),
+        'status': EventRegistration.WAITLISTED if waitlist else EventRegistration.PENDING,
+        'waitlisted_at': timezone.now() if waitlist else (existing.waitlisted_at if holding_offer else None),
     }
     if existing:
         for field, value in values.items():
@@ -99,10 +117,61 @@ def register(event, *, user=None, first_name='', last_name='', email='', phone='
             return EventRegistration.objects.get(event=event, email=email), False
         created = True
 
-    if not registration.amount:
+    if waitlist:
+        send_waitlisted(registration)
+    elif not registration.amount:
         if registration.confirm():
             send_confirmation(registration)
     return registration, created
+
+
+def cancel(registration):
+    """Give up a place or a waitlist spot, and offer any freed place onward."""
+    was_confirmed = registration.is_confirmed
+    EventRegistration.objects.filter(pk=registration.pk).update(status=EventRegistration.CANCELLED)
+    registration.refresh_from_db()
+    if was_confirmed:
+        promote_waitlist(registration.event)
+    return registration
+
+
+def promote_waitlist(event):
+    """Offer open places to the waitlist, first come first served. Returns how many were offered.
+
+    A free place is confirmed outright. A paid one becomes an unpaid
+    registration and the person is emailed to pay; it is offered only as many
+    times as there are places, so the waitlist is not emptied onto a few seats.
+    """
+    setup = getattr(event, 'setup', None)
+    if setup is None or setup.is_cancelled or timezone.now() > setup.end:
+        return 0
+    open_places = setup.open_places
+    queue = event.registrations.filter(status=EventRegistration.WAITLISTED).order_by('waitlisted_at', 'pk')
+    if open_places is not None:
+        # Unpaid offers already out are counted against the places, so a second
+        # call does not offer the same seat to someone else.
+        open_places -= event.registrations.filter(
+            status=EventRegistration.PENDING, waitlisted_at__isnull=False,
+        ).count()
+        if open_places <= 0:
+            return 0
+        queue = queue[:open_places]
+
+    offered = 0
+    for registration in queue:
+        updated = EventRegistration.objects.filter(
+            pk=registration.pk, status=EventRegistration.WAITLISTED,
+        ).update(status=EventRegistration.PENDING)
+        if not updated:
+            continue
+        registration.refresh_from_db()
+        offered += 1
+        if not registration.amount:
+            if registration.confirm():
+                send_confirmation(registration)
+        else:
+            send_place_offered(registration)
+    return offered
 
 
 def start_payment(registration):
@@ -221,8 +290,62 @@ def complete_activity(registration, code, answers):
             EventAnswer(response=response, question=question, prompt=question.prompt, answer=text)
             for question, text in answers
         ])
-        certificate = None
-        if setup.issues_certificates:
+        # The attendance code is the self check-in.
+        mark_attended(registration, method=EventRegistration.SELF_CHECK_IN)
+    return issue_certificate(registration)
+
+
+# --- attendance ----------------------------------------------------------------
+
+def mark_attended(registration, *, by=None, method=EventRegistration.STAFF):
+    """Record that a confirmed registrant attended. Returns True if this call recorded it."""
+    if not registration.is_confirmed:
+        return False
+    now = timezone.now()
+    updated = EventRegistration.objects.filter(
+        pk=registration.pk, status=EventRegistration.CONFIRMED, attended_at__isnull=True,
+    ).update(attended_at=now, attendance_method=method, attendance_marked_by=by)
+    registration.refresh_from_db()
+    return bool(updated)
+
+
+def unmark_attended(registration):
+    """Undo an attendance mark. A certificate already issued stays; revoke it separately."""
+    EventRegistration.objects.filter(pk=registration.pk).update(
+        attended_at=None, attendance_method='', attendance_marked_by=None,
+    )
+    registration.refresh_from_db()
+
+
+def check_in_by_ticket(event, ticket_id, *, by=None):
+    """Door check-in. Returns (registration, message); registration is None when not found."""
+    registration = event.registrations.filter(ticket_id__iexact=(ticket_id or '').strip()).first()
+    if registration is None:
+        return None, 'No registration for this event has that ticket ID.'
+    if not registration.is_confirmed:
+        return registration, f'{registration.full_name} is not confirmed ({registration.get_status_display()}).'
+    if not mark_attended(registration, by=by, method=EventRegistration.DOOR):
+        return registration, f'{registration.full_name} was already checked in at {registration.attended_at:%H:%M}.'
+    return registration, f'{registration.full_name} is checked in.'
+
+
+# --- certificates ----------------------------------------------------------------
+
+def issue_certificate(registration, *, email=True, by=None):
+    """Issue the certificate a registrant has earned. Returns it, or None if they have not.
+
+    Attendance is the condition: no attendance mark, no certificate, however
+    the request arrives.
+    """
+    setup = getattr(registration.event, 'setup', None)
+    if not setup or not setup.issues_certificates:
+        return None
+    if not registration.is_confirmed or not registration.attended:
+        return None
+    if EventCertificate.objects.filter(registration=registration).exists():
+        return None
+    try:
+        with transaction.atomic():
             certificate = EventCertificate.objects.create(
                 registration=registration,
                 participant_name=registration.full_name,
@@ -230,21 +353,100 @@ def complete_activity(registration, code, answers):
                 certificate_title=setup.certificate_title,
                 cpd_hours=setup.cpd_hours,
             )
-    if certificate:
+            CertificateLog.objects.create(certificate=certificate, action=CertificateLog.ISSUED, by=by)
+    except IntegrityError:
+        return None
+    if email:
         send_certificate_ready(registration, certificate)
+    return certificate
+
+
+def issue_certificates(event, *, by=None):
+    """Bulk issue: everyone marked as attended who has no certificate yet. Returns (issued, emailed)."""
+    issued = emailed = 0
+    registrations = event.registrations.filter(
+        status=EventRegistration.CONFIRMED, attended_at__isnull=False, certificate__isnull=True,
+    ).select_related('event__setup')
+    for registration in registrations:
+        certificate = issue_certificate(registration, by=by)
+        if certificate:
+            issued += 1
+            certificate.refresh_from_db()
+            emailed += bool(certificate.emailed_at)
+    return issued, emailed
+
+
+def revoke_certificate(certificate, reason, *, by=None):
+    reason = (reason or '').strip()
+    if not reason:
+        raise ValueError('A reason is required to revoke a certificate.')
+    EventCertificate.objects.filter(pk=certificate.pk).update(
+        is_revoked=True, revoked_reason=reason, revoked_at=timezone.now(),
+    )
+    CertificateLog.objects.create(certificate=certificate, action=CertificateLog.REVOKED, reason=reason, by=by)
+    certificate.refresh_from_db()
+
+
+def restore_certificate(certificate, reason, *, by=None):
+    reason = (reason or '').strip()
+    if not reason:
+        raise ValueError('A reason is required to restore a certificate.')
+    EventCertificate.objects.filter(pk=certificate.pk).update(is_revoked=False, revoked_reason='', revoked_at=None)
+    CertificateLog.objects.create(certificate=certificate, action=CertificateLog.RESTORED, reason=reason, by=by)
+    certificate.refresh_from_db()
+
+
+def reissue_certificate(certificate, reason, *, by=None):
+    """Reprint from the current records — a corrected name or title — keep the id, and email it again.
+
+    The id stays the same so a QR code or link already shared keeps working.
+    """
+    reason = (reason or '').strip()
+    if not reason:
+        raise ValueError('A reason is required to reissue a certificate.')
+    registration = certificate.registration
+    setup = registration.event.setup
+    EventCertificate.objects.filter(pk=certificate.pk).update(
+        participant_name=registration.full_name,
+        event_title=registration.event.event_title,
+        certificate_title=setup.certificate_title,
+        cpd_hours=setup.cpd_hours,
+        is_revoked=False, revoked_reason='', revoked_at=None,
+        issued_at=timezone.now(),
+    )
+    CertificateLog.objects.create(certificate=certificate, action=CertificateLog.REISSUED, reason=reason, by=by)
+    certificate.refresh_from_db()
+    send_certificate_ready(registration, certificate)
     return certificate
 
 
 # --- email ---------------------------------------------------------------------
 
-def _send(registration, subject, template, context, text):
+def _send(registration, subject, template, context, text, attachments=()):
     html = render_to_string(template, {
         'registration': registration, 'event': registration.event,
         'setup': registration.event.setup, 'year': timezone.now().year,
         'registration_url': site_url(registration.get_absolute_url()),
         **context,
     })
-    return send_now(build_html_email(subject=subject, html_body=html, to=registration.email, text_body=text))
+    message = build_html_email(subject=subject, html_body=html, to=registration.email, text_body=text)
+    for attachment in attachments:
+        message.attach(*attachment)
+    return send_now(message)
+
+
+def _when(setup):
+    return f"{timezone.localtime(setup.start):%A %d %B %Y, %H:%M}"
+
+
+def _where(setup):
+    """Venue or link, as the email should state it."""
+    lines = []
+    if setup.mode != setup.ONLINE and setup.event.event_location:
+        lines.append(f'Venue: {setup.event.event_location}')
+    if setup.mode != setup.IN_PERSON and setup.join_link:
+        lines.append(f'Join online: {setup.join_link}')
+    return lines
 
 
 def send_confirmation(registration):
@@ -256,10 +458,9 @@ def send_confirmation(registration):
         '',
         f'Your place at {event.event_title} is confirmed.',
         f'Ticket ID: {registration.ticket_id}',
-        f"When: {setup.start:%d %B %Y, %H:%M}",
+        f"When: {_when(setup)}",
     ]
-    if setup.join_link:
-        lines.append(f'Join here: {setup.join_link}')
+    lines += _where(setup)
     if setup.joining_instructions:
         lines += ['', setup.joining_instructions]
     lines += [
@@ -294,15 +495,109 @@ def send_activity_invitation(registration):
 
 
 def send_certificate_ready(registration, certificate):
+    """The certificate itself, attached, with the page it can be downloaded from again."""
+    from . import certificates
+
+    verify_url = site_url(certificate.get_verify_url())
     lines = [
         f'Hello {registration.first_name},',
         '',
-        f'Your {certificate.certificate_title} for {certificate.event_title} is ready.',
+        f'Your {certificate.certificate_title} for {certificate.event_title} is attached.',
         f'Certificate ID: {certificate.certificate_id}',
-        'Download it from your registration page:',
+        f'Anyone can check it is genuine at {verify_url}',
+        '',
+        'You can download it again from your registration page:',
+        site_url(registration.get_absolute_url()),
+    ]
+    attachments = []
+    try:
+        attachments.append((certificates.filename(certificate), certificates.render(certificate, verify_url),
+                            'application/pdf'))
+    except Exception:                                    # noqa: BLE001
+        # The email still carries the download link; the PDF is a convenience.
+        logger.exception('Could not attach certificate %s', certificate.certificate_id)
+    ok, error = _send(
+        registration, f'Your certificate: {certificate.event_title}',
+        'events/emails/certificate_ready.html', {'certificate': certificate, 'verify_url': verify_url},
+        '\n'.join(lines), attachments,
+    )
+    EventCertificate.objects.filter(pk=certificate.pk).update(
+        emailed_at=timezone.now() if ok else None, email_error=error or '',
+    )
+    return ok, error
+
+
+def send_waitlisted(registration):
+    event = registration.event
+    lines = [
+        f'Hello {registration.first_name},',
+        '',
+        f'{event.event_title} is full, so you are on the waitlist.',
+        'If a place opens we will email you straight away'
+        + (' with a link to pay and confirm it.' if registration.amount else ' and confirm it for you.'),
+        '',
+        'Your registration page:',
         site_url(registration.get_absolute_url()),
     ]
     return _send(
-        registration, f'Your certificate: {certificate.event_title}',
-        'events/emails/certificate_ready.html', {'certificate': certificate}, '\n'.join(lines),
+        registration, f'You are on the waitlist: {event.event_title}',
+        'events/emails/waitlisted.html', {}, '\n'.join(lines),
     )
+
+
+def send_place_offered(registration):
+    event = registration.event
+    lines = [
+        f'Hello {registration.first_name},',
+        '',
+        f'A place has opened at {event.event_title}.',
+        f'Pay ₦{registration.amount:,.2f} to confirm it — places go to whoever pays first:',
+        site_url(registration.get_absolute_url()),
+    ]
+    return _send(
+        registration, f'A place has opened: {event.event_title}',
+        'events/emails/place_offered.html', {}, '\n'.join(lines),
+    )
+
+
+def send_reminder(registration):
+    """The day-before reminder. Marks it sent so it goes once."""
+    setup = registration.event.setup
+    lines = [
+        f'Hello {registration.first_name},',
+        '',
+        f'A reminder that {registration.event.event_title} starts {_when(setup)}.',
+        f'Ticket ID: {registration.ticket_id}',
+    ]
+    lines += _where(setup)
+    lines += ['', 'Your registration page:', site_url(registration.get_absolute_url())]
+    ok, error = _send(
+        registration, f'Tomorrow: {registration.event.event_title}',
+        'events/emails/reminder.html', {}, '\n'.join(lines),
+    )
+    if ok:
+        EventRegistration.objects.filter(pk=registration.pk).update(reminder_sent_at=timezone.now())
+    return ok, error
+
+
+def due_reminders(now=None, window=None):
+    """Confirmed registrations whose event starts within the window and have had no reminder."""
+    from datetime import timedelta
+
+    now = now or timezone.now()
+    window = window or timedelta(hours=24)
+    # Narrow in the database, then decide exactly with setup.start: a start time
+    # when one is set, otherwise the start of the event day.
+    starting_soon = (
+        Q(event__setup__starts_at__gte=now, event__setup__starts_at__lte=now + window)
+        | Q(event__setup__starts_at__isnull=True,
+            event__event_date__gte=(now - timedelta(days=1)).date(),
+            event__event_date__lte=(now + window + timedelta(days=1)).date())
+    )
+    candidates = (
+        EventRegistration.objects
+        .filter(starting_soon, status=EventRegistration.CONFIRMED, reminder_sent_at__isnull=True,
+                event__setup__is_cancelled=False, event__is_published=True)
+        .select_related('event__setup')
+    )
+    return [r for r in candidates if now <= r.event.setup.start <= now + window]
