@@ -199,6 +199,7 @@
 
         <div class="jeltan-card">
             <h3 style="font-size:1rem; font-weight:700;">Handling editor</h3>
+            {% if is_journal_chief %}
             <form method="post" action="{% url 'journal:assign_editor' submission.pk %}">
                 {% csrf_token %}
                 <select name="editor" class="form-control" style="margin-bottom:.6rem;">
@@ -211,6 +212,12 @@
                 </select>
                 <button type="submit" class="jeltan-btn-ghost" style="width:100%;">Assign</button>
             </form>
+            {% else %}
+            <p class="jeltan-muted" style="margin:0;">
+                {% if submission.handling_editor %}{{ submission.handling_editor.get_full_name|default:submission.handling_editor.email }}{% else %}Unassigned{% endif %}
+                <span style="display:block; font-size:.8rem; margin-top:.3rem;">The Editor-in-Chief or Managing Editor assigns editors.</span>
+            </p>
+            {% endif %}
         </div>
 
         <div class="jeltan-card">
@@ -251,7 +258,7 @@
                 {{ submission.get_apc_status_display }}
                 {% if submission.apc_amount %} — {{ journal.apc_currency }} {{ submission.apc_amount|floatformat:2 }}{% endif %}
             </p>
-            {% if submission.apc_is_due %}
+            {% if submission.apc_is_due and is_journal_chief %}
             <form method="post" action="{% url 'journal:waive_apc' submission.pk %}"
                   onsubmit="return confirm('Waive the charge for this paper?');">
                 {% csrf_token %}

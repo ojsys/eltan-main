@@ -32,7 +32,7 @@ from datetime import timedelta
 
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import IntegrityError, models, transaction
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.text import slugify
@@ -430,12 +430,24 @@ class Submission(models.Model):
         return f"{self.manuscript_id} — {self.title[:60]}"
 
     def save(self, *args, **kwargs):
-        if not self.manuscript_id:
-            self.manuscript_id = self._next_manuscript_id()
-        super().save(*args, **kwargs)
+        if self.manuscript_id:
+            return super().save(*args, **kwargs)
+
+        # Two submissions in the same instant can both read the same "last id"
+        # (JL-T13). The unique constraint catches the second one; it then takes
+        # the next number instead of showing the author an error page.
+        for attempt in range(10):
+            self.manuscript_id = self._next_manuscript_id(skip=attempt)
+            try:
+                with transaction.atomic():
+                    return super().save(*args, **kwargs)
+            except IntegrityError:
+                if not Submission.objects.filter(manuscript_id=self.manuscript_id).exists():
+                    raise
+        raise IntegrityError('Could not allocate a manuscript ID after 10 attempts.')
 
     @staticmethod
-    def _next_manuscript_id():
+    def _next_manuscript_id(skip=0):
         """A human-quotable id: JELTAN-2026-0007.
 
         Sequential within the year, derived from the highest existing id rather
@@ -455,7 +467,7 @@ class Submission(models.Model):
                 next_number = int(last.rsplit('-', 1)[1]) + 1
             except (IndexError, ValueError):
                 next_number = Submission.objects.filter(manuscript_id__startswith=prefix).count() + 1
-        return f'{prefix}{next_number:04d}'
+        return f'{prefix}{next_number + skip:04d}'
 
     def get_absolute_url(self):
         return reverse('journal:submission_detail', args=[self.pk])

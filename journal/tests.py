@@ -4367,3 +4367,93 @@ class HealthCheckTests(TestCase):
         response = self.client.get('/healthz/')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content, b'ok')
+
+
+class ReviewerAttachmentTests(JournalTestCase):
+    """JL-T12: a reviewer's attachment reaches the author only through an editor."""
+
+    def setUp(self):
+        super().setUp()
+        self.submission = self.make_submission()
+        self.attachment = SubmissionFile.objects.create(
+            submission=self.submission, kind=SubmissionFile.REVIEW_ATTACHMENT, file=a_file('comments.docx'),
+        )
+        self.manuscript = self.submission.files.get(kind=SubmissionFile.ANONYMISED_MANUSCRIPT)
+
+    def get(self, file_row):
+        return self.client.get(reverse('journal:submission_file', args=[file_row.pk]))
+
+    def test_the_author_cannot_download_it_by_direct_link(self):
+        self.client.force_login(self.author)
+        self.assertEqual(self.get(self.attachment).status_code, 404)
+        self.assertEqual(self.get(self.manuscript).status_code, 200)
+
+    def test_editors_can(self):
+        self.client.force_login(self.editor_user)
+        self.assertEqual(self.get(self.attachment).status_code, 200)
+
+    def test_an_editor_who_co_wrote_the_paper_is_treated_as_an_author(self):
+        SubmissionAuthor.objects.create(
+            submission=self.submission, first_name='K', last_name='B', email='editor@example.com',
+        )
+        self.client.force_login(self.editor_user)
+        self.assertEqual(self.get(self.attachment).status_code, 404)
+        self.assertEqual(self.get(self.manuscript).status_code, 200)
+
+
+class ManuscriptIdCollisionTests(JournalTestCase):
+    """JL-T13: a taken ID is skipped instead of failing the submission."""
+
+    def test_a_second_submission_reading_the_same_last_id_takes_the_next(self):
+        first = self.make_submission()
+        stale = first.manuscript_id
+        with patch.object(Submission, '_next_manuscript_id', side_effect=lambda skip=0: (
+            stale[:-4] + f'{int(stale[-4:]) + skip:04d}'
+        )):
+            second = self.make_submission()
+        self.assertNotEqual(second.manuscript_id, first.manuscript_id)
+        self.assertEqual(int(second.manuscript_id[-4:]), int(stale[-4:]) + 1)
+
+
+class ChiefTaskTests(JournalTestCase):
+    """JL-T14: assigning editors and waiving the APC are for chiefs."""
+
+    def setUp(self):
+        super().setUp()
+        self.section_editor = CustomUser.objects.create_user(
+            email='section@example.com', password='pw-for-tests-only', first_name='S', last_name='E',
+        )
+        self.section_role = JournalRole.objects.create(user=self.section_editor, role=JournalRole.EDITOR)
+        self.submission = self.make_submission(status=Submission.ACCEPTED, apc_status=Submission.APC_PENDING,
+                                               apc_amount=25000)
+
+    def test_a_section_editor_cannot_assign_or_waive(self):
+        self.client.force_login(self.section_editor)
+        assign = self.client.post(reverse('journal:assign_editor', args=[self.submission.pk]),
+                                  {'editor': self.section_role.pk})
+        waive = self.client.post(reverse('journal:waive_apc', args=[self.submission.pk]))
+        self.assertEqual((assign.status_code, waive.status_code), (404, 404))
+        self.submission.refresh_from_db()
+        self.assertIsNone(self.submission.handling_editor)
+        self.assertEqual(self.submission.apc_status, Submission.APC_PENDING)
+
+        page = self.client.get(reverse('journal:editor_submission', args=[self.submission.pk]))
+        self.assertNotContains(page, reverse('journal:assign_editor', args=[self.submission.pk]))
+        self.assertNotContains(page, reverse('journal:waive_apc', args=[self.submission.pk]))
+
+    def test_a_chief_can(self):
+        self.client.force_login(self.editor_user)
+        self.client.post(reverse('journal:assign_editor', args=[self.submission.pk]),
+                         {'editor': self.section_role.pk})
+        self.client.post(reverse('journal:waive_apc', args=[self.submission.pk]))
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.handling_editor, self.section_editor)
+        self.assertEqual(self.submission.apc_status, Submission.APC_WAIVED)
+        self.assertEqual(self.submission.status, Submission.IN_PRODUCTION)
+
+    def test_nothing_to_waive_once_paid(self):
+        self.submission.mark_apc_paid('ref')
+        self.client.force_login(self.editor_user)
+        self.client.post(reverse('journal:waive_apc', args=[self.submission.pk]))
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.apc_status, Submission.APC_PAID)

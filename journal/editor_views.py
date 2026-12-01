@@ -374,9 +374,9 @@ def send_proof(request, pk):
     ))
 
 
-@editor_required
+@chief_required
 def assign_editor(request, pk):
-    """Hand a manuscript to a handling editor."""
+    """Hand a manuscript to a handling editor. A chief's task (JL-T14)."""
     submission_row = _handled_submission(request, pk)
     if request.method != 'POST':
         return redirect('journal:editor_submission', pk=pk)
@@ -586,11 +586,17 @@ def resend_email(request, pk):
     return redirect('journal:editor_submission', pk=failure.submission_id)
 
 
-@editor_required
+@chief_required
 def waive_apc(request, pk):
-    """Waive the charge for one paper — hardship, invited papers, editorials."""
+    """Waive the charge for one paper — hardship, invited papers, editorials.
+
+    A chief's task (JL-T14): it is the journal giving up money.
+    """
     submission_row = _handled_submission(request, pk)
     if request.method != 'POST':
+        return redirect('journal:editor_submission', pk=pk)
+    if not submission_row.apc_is_due:
+        messages.error(request, 'There is no charge waiting to be paid on this manuscript.')
         return redirect('journal:editor_submission', pk=pk)
 
     submission_row.apc_status = Submission.APC_WAIVED

@@ -577,7 +577,8 @@ def submission_file(request, pk):
     Manuscript files live outside MEDIA_ROOT precisely so that this check cannot
     be walked around (see journal/storage.py). The rules:
 
-    * the submitting author and any editor may read anything;
+    * editors may read anything, except on a paper they wrote;
+    * the submitting author may read everything but reviewers' attachments;
     * a reviewer with a live assignment may read the anonymised manuscript and
       the supplementary material, and never the title page.
     """
@@ -602,8 +603,15 @@ def submission_file(request, pk):
 def _may_read_file(request, submission, file_row):
     user = request.user
     if user.is_authenticated:
-        if user == submission.submitter or JournalRole.is_editor(user):
+        is_editor = JournalRole.is_editor(user)
+        if is_editor and not submission.has_conflict(user):
             return True
+        # The submitter reads their own files, but not a reviewer's attachment:
+        # a Word file carries its author's name in its properties, so editors
+        # forward it once anonymised (JL-T12). An editor who co-wrote the paper
+        # is treated as its author here.
+        if user == submission.submitter or is_editor:
+            return file_row.kind != SubmissionFile.REVIEW_ATTACHMENT
 
     # Reviewers arrive with the token from their invitation email.
     token = request.GET.get('token') or request.session.get('journal_review_token')
