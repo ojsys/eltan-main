@@ -4146,3 +4146,133 @@ class ReviewConfidentialityTests(JournalTestCase):
         self.client.post(reverse('journal:assign_editor', args=[own.pk]), {'editor': role.pk})
         own.refresh_from_db()
         self.assertIsNone(own.handling_editor)
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class WorkflowGateTests(JournalTestCase):
+    """JL-T5: proofs only in production, screening only for new or resubmitted papers."""
+
+    def screen(self, submission, outcome='fail'):
+        self.client.force_login(self.editor_user)
+        checks = ['files_complete', 'is_anonymised', 'title_page_separate', 'abstract_and_keywords',
+                  'declarations_complete', 'references_formatted']
+        data = {check: 'on' for check in (checks if outcome == 'pass' else checks[:1])}
+        data.update(outcome=outcome, notes_to_author='Please anonymise the file.', internal_notes='')
+        return self.client.post(reverse('journal:screen', args=[submission.pk]), data)
+
+    def test_a_proof_cannot_be_sent_on_a_paper_under_review(self):
+        submission = self.make_submission(status=Submission.UNDER_REVIEW)
+        self.client.force_login(self.editor_user)
+        response = self.client.post(reverse('journal:send_proof', args=[submission.pk]), {
+            'file': SimpleUploadedFile('proof.pdf', b'%PDF-1.4', content_type='application/pdf'),
+        })
+        self.assertRedirects(response, reverse('journal:editor_submission', args=[submission.pk]))
+        submission.refresh_from_db()
+        self.assertEqual(submission.status, Submission.UNDER_REVIEW)
+        self.assertFalse(submission.proofs.exists())
+
+    def test_copyedits_wait_for_production(self):
+        submission = self.make_submission(status=Submission.ACCEPTED, apc_status=Submission.APC_PENDING)
+        self.client.force_login(self.editor_user)
+        response = self.client.get(reverse('journal:upload_copyedit', args=[submission.pk]))
+        self.assertEqual(response.status_code, 302)
+
+    def test_screening_a_paper_in_production_changes_nothing(self):
+        submission = self.make_submission(status=Submission.IN_PRODUCTION, apc_status=Submission.APC_WAIVED)
+        self.screen(submission)
+        submission.refresh_from_db()
+        self.assertEqual(submission.status, Submission.IN_PRODUCTION)
+        self.assertFalse(submission.screening_reports.exists())
+
+    def test_a_round_is_screened_once(self):
+        submission = self.make_submission(status=Submission.EDITORIAL_SCREENING)
+        self.pass_screening(submission)
+        self.screen(submission)
+        submission.refresh_from_db()
+        self.assertEqual(submission.status, Submission.EDITORIAL_SCREENING)
+
+    def test_an_unscreened_round_already_out_for_review_can_still_be_screened(self):
+        submission = self.make_submission(status=Submission.UNDER_REVIEW)
+        self.screen(submission, outcome='pass')
+        submission.refresh_from_db()
+        self.assertTrue(submission.is_screened)
+        self.assertEqual(submission.status, Submission.UNDER_REVIEW)
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class ApcRecordingTests(JournalTestCase):
+    """JL-T6: a payment is recorded however Paystack tells us about it."""
+
+    def setUp(self):
+        super().setUp()
+        self.submission = self.make_submission(
+            status=Submission.ACCEPTED, apc_status=Submission.APC_PENDING, apc_amount=25000,
+        )
+        self.first = f'JELTAN-APC-{self.submission.pk}-20261201100000'
+        self.submission.apc_reference = f'JELTAN-APC-{self.submission.pk}-20261201110000'  # a later attempt
+        self.submission.save()
+
+    def charge(self, reference, amount=2_537_500, status='success'):
+        return {'reference': reference, 'status': status, 'amount': amount, 'currency': 'NGN'}
+
+    def webhook(self, data, event='charge.success'):
+        import hashlib
+        import hmac
+        import json
+        body = json.dumps({'event': event, 'data': data}).encode()
+        with self.settings(PAYSTACK_SECRET_KEY='sk_test_journal'), self.captureOnCommitCallbacks(execute=True):
+            signature = hmac.new(b'sk_test_journal', body, hashlib.sha512).hexdigest()
+            return self.client.post(
+                reverse('paystack_webhook'), body,
+                content_type='application/json', HTTP_X_PAYSTACK_SIGNATURE=signature,
+            )
+
+    def test_the_webhook_records_a_payment_the_browser_never_reported(self):
+        response = self.webhook(self.charge(self.first))
+        self.assertEqual(response.status_code, 200)
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.apc_status, Submission.APC_PAID)
+        self.assertEqual(self.submission.status, Submission.IN_PRODUCTION)
+        self.assertEqual(self.submission.apc_reference, self.first)
+        self.assertEqual(sum('Payment received' in m.subject for m in mail.outbox), 1)
+
+    def test_webhook_and_browser_together_record_it_once(self):
+        self.webhook(self.charge(self.first))
+        verify = type('R', (), {
+            'raise_for_status': lambda self: None,
+            'json': lambda self: {'data': {'status': 'success', 'amount': 2_537_500, 'currency': 'NGN'}},
+        })()
+        with patch('journal.views.requests.get', return_value=verify), self.captureOnCommitCallbacks(execute=True):
+            self.client.get(reverse('journal:apc_success'), {'reference': self.first})
+        self.assertEqual(sum('Payment received' in m.subject for m in mail.outbox), 1)
+        self.assertEqual(self.submission.events.filter(event__startswith='Article processing charge paid').count(), 1)
+
+    def test_a_short_or_failed_charge_is_not_recorded(self):
+        self.webhook(self.charge(self.first, amount=100))
+        self.webhook(self.charge(self.first, status='failed'), event='charge.failed')
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.apc_status, Submission.APC_PENDING)
+
+    def test_money_for_a_waived_charge_is_flagged_for_refund(self):
+        self.submission.apc_status = Submission.APC_WAIVED
+        self.submission.save()
+        self.webhook(self.charge(self.first))
+        self.assertTrue(self.submission.events.filter(is_public=False, event__contains='Refund').exists())
+
+    def test_membership_references_still_go_to_the_membership_handler(self):
+        self.assertIsNone(Submission.for_apc_reference('ELTAN-SUB-12-abc'))
+        self.assertIsNone(Submission.for_apc_reference('JELTAN-APC-x-1'))
+
+
+class AccountDeletionTests(JournalTestCase):
+    """JL-T7: deleting an account keeps the journal's record."""
+
+    def test_the_manuscript_survives_its_submitter(self):
+        submission = self.make_submission()
+        self.author.delete()
+        submission.refresh_from_db()
+        self.assertIsNone(submission.submitter)
+        self.assertEqual(submission.notification_email, 'author@example.com')
+        self.client.force_login(self.editor_user)
+        page = self.client.get(reverse('journal:editor_submission', args=[submission.pk]))
+        self.assertEqual(page.status_code, 200)

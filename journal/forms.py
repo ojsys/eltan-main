@@ -414,7 +414,8 @@ class ReviewerInviteForm(BootstrapFormMixin, forms.ModelForm):
 
         # An author must never review their own paper.
         author_emails = {a.email.lower() for a in self.submission.authors.all() if a.email}
-        author_emails.add(self.submission.submitter.email.lower())
+        if self.submission.submitter_id:
+            author_emails.add(self.submission.submitter.email.lower())
         if email in author_emails:
             raise forms.ValidationError(
                 'That address belongs to an author of this manuscript — they cannot review it.'

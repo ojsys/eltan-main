@@ -1478,6 +1478,12 @@ def paystack_webhook(request):
                     event_services.apply_paystack_charge(data)
                     return HttpResponse(status=200)
 
+                # JELTAN article processing charges, likewise: recorded here
+                # even when the author never returns from Paystack.
+                from journal import payments as journal_payments
+                if journal_payments.handle_webhook(event):
+                    return HttpResponse(status=200)
+
                 # The transaction reference we send to Paystack IS the registration's
                 # payment_reference. This used to read metadata['internal_ref'], a key
                 # nothing ever sets, so every webhook raised KeyError and no ticket was

@@ -15,7 +15,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from . import emails, typeset
+from . import emails, payments, typeset
 from .citations import to_bibtex, to_ris
 from .forms import (
     CorrectedSubmissionForm,
@@ -483,7 +483,7 @@ def pay_apc(request, pk):
         messages.info(request, 'There is nothing to pay on this manuscript.')
         return redirect('journal:submission_detail', pk=submission.pk)
 
-    reference = f'JELTAN-APC-{submission.pk}-{timezone.now().strftime("%Y%m%d%H%M%S")}'
+    reference = submission.new_apc_reference()
     payload = {
         'email': submission.notification_email,
         'amount': int(submission.apc_amount * 100),  # kobo
@@ -525,9 +525,13 @@ def pay_apc(request, pk):
 
 @csrf_exempt
 def apc_success(request):
-    """Verify an article processing charge with Paystack and move the paper on."""
+    """Verify an article processing charge with Paystack and move the paper on.
+
+    The webhook records the same payment if the author never comes back here;
+    whichever arrives first records it (see journal/payments.py).
+    """
     reference = request.GET.get('reference') or request.POST.get('reference')
-    submission = Submission.objects.filter(apc_reference=reference).first()
+    submission = Submission.for_apc_reference(reference)
 
     if not reference or not submission:
         messages.error(request, 'That payment reference was not recognised.')
@@ -546,22 +550,21 @@ def apc_success(request):
         messages.error(request, 'We could not verify the payment. Please contact the editorial office.')
         return redirect('journal:submission_detail', pk=submission.pk)
 
-    if verification.get('status') != 'success':
+    verification.setdefault('reference', reference)
+    outcome = payments.record_apc_payment(submission, verification, request)
+
+    if outcome in (payments.PAID, payments.ALREADY_PAID):
+        messages.success(request, 'Payment received — your paper is now in production. A receipt is on its way.')
+    elif outcome == payments.NOT_SUCCESSFUL:
         messages.error(request, 'The payment was not completed.')
-        return redirect('journal:submission_detail', pk=submission.pk)
-
-    # Paystack adds its fee on top, so an overpayment is normal; only a short
-    # payment is a problem.
-    if verification.get('amount', 0) < int(submission.apc_amount * 100):
+    elif outcome == payments.SHORT:
         messages.error(request, 'The amount received is short of the article processing charge.')
-        return redirect('journal:submission_detail', pk=submission.pk)
-
-    if submission.apc_status != Submission.APC_PAID:
-        submission.mark_apc_paid(reference)
-        submission.log('Article processing charge paid')
-        emails.send_apc_receipt(submission, request)
-
-    messages.success(request, 'Payment received — your paper is now in production. A receipt is on its way.')
+    else:
+        messages.error(
+            request,
+            'Your payment was received, but no charge was due on this manuscript. '
+            'The editorial office has been told and will refund it.',
+        )
     return redirect('journal:submission_detail', pk=submission.pk)
 
 

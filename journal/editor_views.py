@@ -189,6 +189,7 @@ def _submission_context(submission_row, decision_form=None, user=None):
         editors=JournalRole.objects.filter(is_active=True).select_related('user'),
         screening_reports=submission_row.screening_reports.select_related('screened_by'),
         needs_screening=submission_row.status == Submission.SUBMITTED,
+        may_screen=_may_screen(submission_row),
         is_screened=submission_row.is_screened,
         proofs=submission_row.proofs.all(),
         latest_proof=submission_row.latest_proof,
@@ -211,6 +212,33 @@ def _files_by_round(submission_row):
     return sorted(grouped.items(), reverse=True)
 
 
+# New and resubmitted papers are screened as they arrive.
+SCREENING_ENTRY_STATUSES = [Submission.SUBMITTED, Submission.RESUBMITTED]
+# A revision sent straight to another round of review still has to be screened
+# before reviewers are invited, which can only happen once per round.
+SCREENING_CATCH_UP_STATUSES = [Submission.EDITORIAL_SCREENING, Submission.UNDER_REVIEW]
+
+
+def _may_screen(submission_row):
+    """Once per round, and never after the paper has moved on to a decision."""
+    return (
+        submission_row.status in SCREENING_ENTRY_STATUSES + SCREENING_CATCH_UP_STATUSES
+        and not submission_row.is_screened
+    )
+
+
+def _refuse_outside_production(request, submission_row):
+    """Copyedits and proofs belong to accepted papers whose charge is settled."""
+    if submission_row.status in Submission.PRODUCTION_STATUSES:
+        return None
+    messages.error(
+        request,
+        'Copyedits and proofs are for accepted manuscripts in production, '
+        'after the charge is paid or waived.',
+    )
+    return redirect('journal:editor_submission', pk=submission_row.pk)
+
+
 @editor_required
 def screen(request, pk):
     """Administrative screening: the technical check before an editor sees it.
@@ -220,6 +248,13 @@ def screen(request, pk):
     manuscript record.
     """
     submission_row = _handled_submission(request, pk)
+    if not _may_screen(submission_row):
+        messages.error(
+            request,
+            'Screening is for new and resubmitted manuscripts. This one has already '
+            'been screened for this round, or has moved past that stage.',
+        )
+        return redirect('journal:editor_submission', pk=pk)
     form = ScreeningForm(request.POST or None)
 
     if request.method == 'POST' and form.is_valid():
@@ -232,9 +267,10 @@ def screen(request, pk):
             report.screened_by = request.user
             report.save()
 
-            submission_row.status = (
-                Submission.EDITORIAL_SCREENING if passed else Submission.RETURNED
-            )
+            if not passed:
+                submission_row.status = Submission.RETURNED
+            elif submission_row.status in SCREENING_ENTRY_STATUSES:
+                submission_row.status = Submission.EDITORIAL_SCREENING
             submission_row.save(update_fields=['status', 'updated_at'])
             submission_row.log(
                 'Passed administrative screening' if passed
@@ -263,6 +299,9 @@ def screen(request, pk):
 def upload_copyedit(request, pk):
     """Store the copyedited manuscript against the paper."""
     submission_row = _handled_submission(request, pk)
+    refused = _refuse_outside_production(request, submission_row)
+    if refused:
+        return refused
     form = CopyeditForm(request.POST or None, request.FILES or None)
 
     if request.method == 'POST' and form.is_valid():
@@ -290,6 +329,9 @@ def upload_copyedit(request, pk):
 def send_proof(request, pk):
     """Send a typeset proof to the author for approval."""
     submission_row = _handled_submission(request, pk)
+    refused = _refuse_outside_production(request, submission_row)
+    if refused:
+        return refused
     form = ProofForm(request.POST or None, request.FILES or None)
 
     if request.method == 'POST' and form.is_valid():

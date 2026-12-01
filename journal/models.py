@@ -377,7 +377,12 @@ class Submission(models.Model):
 
     # The account that submitted. Co-authors, including the corresponding author
     # when it is not the submitter, are SubmissionAuthor rows.
-    submitter = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name='journal_submissions')
+    # SET_NULL, not CASCADE: deleting a member's account must not delete the
+    # journal's record of their manuscripts, reviews and decisions. The authors
+    # listed on the manuscript keep the paper's correspondence going.
+    submitter = models.ForeignKey(
+        CustomUser, on_delete=models.SET_NULL, null=True, blank=True, related_name='journal_submissions',
+    )
 
     cover_letter = models.TextField(blank=True)
 
@@ -472,7 +477,10 @@ class Submission(models.Model):
         author = self.corresponding_author
         if author and author.email:
             return author.email
-        return self.submitter.email
+        if self.submitter_id:
+            return self.submitter.email
+        first = self.authors.exclude(email='').first()
+        return first.email if first else ''
 
     # --- Files ---------------------------------------------------------
 
@@ -564,6 +572,24 @@ class Submission(models.Model):
             self.apc_status = self.APC_PENDING
             self.apc_amount = settings_row.apc_amount
         self.save(update_fields=['apc_status', 'apc_amount', 'status', 'updated_at'])
+
+    APC_REFERENCE_PREFIX = 'JELTAN-APC-'
+
+    def new_apc_reference(self):
+        return f'{self.APC_REFERENCE_PREFIX}{self.pk}-{timezone.now().strftime("%Y%m%d%H%M%S")}'
+
+    @classmethod
+    def for_apc_reference(cls, reference):
+        """The manuscript a Paystack reference was issued for, from any attempt.
+
+        Every attempt gets a new reference and only the latest is stored, so the
+        paper is found from the id inside the reference rather than by matching
+        the stored one: paying on an earlier attempt still counts.
+        """
+        if not reference or not reference.startswith(cls.APC_REFERENCE_PREFIX):
+            return None
+        pk = reference[len(cls.APC_REFERENCE_PREFIX):].split('-', 1)[0]
+        return cls.objects.filter(pk=pk).first() if pk.isdigit() else None
 
     def mark_apc_paid(self, reference=''):
         self.apc_status = self.APC_PAID
