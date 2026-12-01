@@ -33,6 +33,7 @@ from journal.models import (
     Submission,
     SubmissionAuthor,
     SubmissionFile,
+    UndeliveredEmail,
 )
 
 
@@ -1463,17 +1464,28 @@ class PortalTests(JournalTestCase):
         self.assertEqual(self.client.get(self.url()).status_code, 200)
 
     def test_a_site_administrator_reaches_the_portal_without_a_journal_role(self):
-        """Admins hold the journal's records whether or not anyone gave them a role."""
+        """Superusers hold the journal's records whether or not anyone gave them a role."""
         admin_user = CustomUser.objects.create_user(
             email='admin@example.com', password='pw-for-tests-only',
             first_name='Ngozi', last_name='Adaora',
         )
         admin_user.is_staff = True
+        admin_user.is_superuser = True
         admin_user.save()
 
         self.assertFalse(JournalRole.objects.filter(user=admin_user).exists())
         self.client.force_login(admin_user)
         self.assertEqual(self.client.get(self.url()).status_code, 200)
+
+    def test_website_staff_are_not_journal_editors(self):
+        """JL-T2: is_staff is for website work (events, content), not the journal."""
+        staff = CustomUser.objects.create_user(
+            email='events@example.com', password='pw-for-tests-only', is_staff=True,
+        )
+        self.assertFalse(JournalRole.is_editor(staff))
+        self.assertFalse(JournalRole.is_chief(staff))
+        self.client.force_login(staff)
+        self.assertEqual(self.client.get(self.url()).status_code, 404)
 
     def test_the_portal_lists_work_waiting_on_the_editorial_office(self):
         self.make_submission()  # awaiting screening
@@ -1738,6 +1750,7 @@ class DirectPublicationTests(JournalTestCase):
             first_name='Ngozi', last_name='Adaora',
         )
         admin_user.is_staff = True
+        admin_user.is_superuser = True
         admin_user.save()
         self.client.force_login(admin_user)
 
@@ -4013,3 +4026,434 @@ class BookletViewTests(BookletTestCase):
         self.assertContains(page, 'Build booklet')
         self.assertContains(page, 'Save order')
         self.assertContains(page, 'a JELTAN cover is generated')
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class ReviewConfidentialityTests(JournalTestCase):
+    """The first batch of the JELTAN technical review: JL-T1, T3 and T4."""
+
+    REPORT = 'The argument is clear, but the sample needs describing in far more detail.'
+
+    def setUp(self):
+        super().setUp()
+        self.section_editor = CustomUser.objects.create_user(
+            email='section@example.com', password='pw-for-tests-only', first_name='S', last_name='E',
+        )
+        JournalRole.objects.create(user=self.section_editor, role=JournalRole.EDITOR)
+
+    def reviewed_submission(self):
+        submission = self.make_submission(status=Submission.EDITORIAL_SCREENING)
+        self.pass_screening(submission)
+        self.client.force_login(self.editor_user)
+        self.client.post(reverse('journal:record_decision', args=[submission.pk]), {
+            'decision': EditorialDecision.SEND_FOR_REVIEW,
+            'letter_to_author': 'Sending out.',
+            'share_reviews_with_author': 'on',
+        })
+        report = self.invite_reviewer(submission)
+        report.status = ReviewAssignment.SUBMITTED
+        report.recommendation = ReviewAssignment.REJECT
+        report.comments_to_author = self.REPORT
+        report.completed_at = timezone.now()
+        report.save()
+        return submission, report
+
+    def author_page(self, submission):
+        self.client.force_login(self.author)
+        return self.client.get(reverse('journal:submission_detail', args=[submission.pk]))
+
+    # JL-T1 ---------------------------------------------------------------
+    def test_sending_for_review_never_releases_reports(self):
+        submission, _ = self.reviewed_submission()
+        decision = submission.decisions.get()
+        self.assertFalse(decision.share_reviews_with_author)
+        self.assertEqual(submission.shared_reviews(), [])
+        self.assertNotContains(self.author_page(submission), 'sample needs describing')
+
+    def test_a_decision_releases_only_reports_already_in(self):
+        submission, report = self.reviewed_submission()
+        self.client.force_login(self.editor_user)
+        self.client.post(reverse('journal:record_decision', args=[submission.pk]), {
+            'decision': EditorialDecision.MAJOR_REVISION,
+            'letter_to_author': 'Please revise.',
+            'share_reviews_with_author': 'on',
+        })
+        late = self.invite_reviewer(submission, email='late@example.com', name='Dr Late')
+        late.status = ReviewAssignment.SUBMITTED
+        late.comments_to_author = 'A late report that arrived after the decision was sent. ' * 2
+        late.completed_at = timezone.now()
+        late.save()
+
+        self.assertEqual(submission.shared_reviews(), [report])
+        page = self.author_page(submission)
+        self.assertContains(page, 'sample needs describing', count=1)
+        self.assertNotContains(page, 'A late report')
+
+    # JL-T2 is in PortalTests.test_website_staff_are_not_journal_editors.
+
+    # JL-T3 ---------------------------------------------------------------
+    def test_a_paper_under_review_cannot_be_published(self):
+        submission, _ = self.reviewed_submission()
+        self.client.force_login(self.editor_user)
+        response = self.client.post(reverse('journal:publish', args=[submission.pk]), {})
+        self.assertRedirects(response, reverse('journal:editor_submission', args=[submission.pk]))
+        self.assertFalse(Article.objects.exists())
+
+    def test_an_accepted_paper_with_the_charge_unpaid_cannot_be_published(self):
+        submission = self.make_submission(status=Submission.ACCEPTED, apc_status=Submission.APC_PENDING)
+        self.client.force_login(self.editor_user)
+        response = self.client.get(reverse('journal:publish', args=[submission.pk]))
+        self.assertEqual(response.status_code, 302)
+
+    def test_only_chiefs_publish(self):
+        submission = self.make_submission(status=Submission.PROOF_APPROVED)
+        self.client.force_login(self.section_editor)
+        self.assertEqual(self.client.get(reverse('journal:publish', args=[submission.pk])).status_code, 404)
+        page = self.client.get(reverse('journal:editor_submission', args=[submission.pk]))
+        self.assertNotContains(page, reverse('journal:publish', args=[submission.pk]))
+
+        self.client.force_login(self.editor_user)
+        self.assertEqual(self.client.get(reverse('journal:publish', args=[submission.pk])).status_code, 200)
+
+    # JL-T4 ---------------------------------------------------------------
+    def test_an_editor_cannot_handle_their_own_paper(self):
+        own = self.make_submission(submitter=self.section_editor)
+        self.client.force_login(self.section_editor)
+        self.assertEqual(self.client.get(reverse('journal:editor_submission', args=[own.pk])).status_code, 403)
+        response = self.client.post(reverse('journal:record_decision', args=[own.pk]), {
+            'decision': EditorialDecision.DESK_REJECT, 'letter_to_author': 'x',
+        })
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(own.decisions.exists())
+
+    def test_a_co_author_is_conflicted_too(self):
+        submission, report = self.reviewed_submission()
+        SubmissionAuthor.objects.create(
+            submission=submission, first_name='S', last_name='E', email='SECTION@example.com',
+        )
+        self.client.force_login(self.section_editor)
+        self.assertEqual(self.client.get(reverse('journal:editor_submission', args=[submission.pk])).status_code, 403)
+        self.assertEqual(self.client.post(reverse('journal:remind_reviewer', args=[report.pk])).status_code, 403)
+
+        queue = self.client.get(reverse('journal:editor_dashboard'), {'status': 'all'})
+        self.assertNotIn(submission, list(queue.context['submissions']))
+        portal = self.client.get(reverse('journal:editor_portal'))
+        self.assertNotContains(portal, submission.manuscript_id)
+
+    def test_a_conflicted_editor_cannot_be_assigned(self):
+        own = self.make_submission(submitter=self.section_editor)
+        role = JournalRole.objects.get(user=self.section_editor)
+        self.client.force_login(self.editor_user)
+        self.client.post(reverse('journal:assign_editor', args=[own.pk]), {'editor': role.pk})
+        own.refresh_from_db()
+        self.assertIsNone(own.handling_editor)
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class WorkflowGateTests(JournalTestCase):
+    """JL-T5: proofs only in production, screening only for new or resubmitted papers."""
+
+    def screen(self, submission, outcome='fail'):
+        self.client.force_login(self.editor_user)
+        checks = ['files_complete', 'is_anonymised', 'title_page_separate', 'abstract_and_keywords',
+                  'declarations_complete', 'references_formatted']
+        data = {check: 'on' for check in (checks if outcome == 'pass' else checks[:1])}
+        data.update(outcome=outcome, notes_to_author='Please anonymise the file.', internal_notes='')
+        return self.client.post(reverse('journal:screen', args=[submission.pk]), data)
+
+    def test_a_proof_cannot_be_sent_on_a_paper_under_review(self):
+        submission = self.make_submission(status=Submission.UNDER_REVIEW)
+        self.client.force_login(self.editor_user)
+        response = self.client.post(reverse('journal:send_proof', args=[submission.pk]), {
+            'file': SimpleUploadedFile('proof.pdf', b'%PDF-1.4', content_type='application/pdf'),
+        })
+        self.assertRedirects(response, reverse('journal:editor_submission', args=[submission.pk]))
+        submission.refresh_from_db()
+        self.assertEqual(submission.status, Submission.UNDER_REVIEW)
+        self.assertFalse(submission.proofs.exists())
+
+    def test_copyedits_wait_for_production(self):
+        submission = self.make_submission(status=Submission.ACCEPTED, apc_status=Submission.APC_PENDING)
+        self.client.force_login(self.editor_user)
+        response = self.client.get(reverse('journal:upload_copyedit', args=[submission.pk]))
+        self.assertEqual(response.status_code, 302)
+
+    def test_screening_a_paper_in_production_changes_nothing(self):
+        submission = self.make_submission(status=Submission.IN_PRODUCTION, apc_status=Submission.APC_WAIVED)
+        self.screen(submission)
+        submission.refresh_from_db()
+        self.assertEqual(submission.status, Submission.IN_PRODUCTION)
+        self.assertFalse(submission.screening_reports.exists())
+
+    def test_a_round_is_screened_once(self):
+        submission = self.make_submission(status=Submission.EDITORIAL_SCREENING)
+        self.pass_screening(submission)
+        self.screen(submission)
+        submission.refresh_from_db()
+        self.assertEqual(submission.status, Submission.EDITORIAL_SCREENING)
+
+    def test_an_unscreened_round_already_out_for_review_can_still_be_screened(self):
+        submission = self.make_submission(status=Submission.UNDER_REVIEW)
+        self.screen(submission, outcome='pass')
+        submission.refresh_from_db()
+        self.assertTrue(submission.is_screened)
+        self.assertEqual(submission.status, Submission.UNDER_REVIEW)
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class ApcRecordingTests(JournalTestCase):
+    """JL-T6: a payment is recorded however Paystack tells us about it."""
+
+    def setUp(self):
+        super().setUp()
+        self.submission = self.make_submission(
+            status=Submission.ACCEPTED, apc_status=Submission.APC_PENDING, apc_amount=25000,
+        )
+        self.first = f'JELTAN-APC-{self.submission.pk}-20261201100000'
+        self.submission.apc_reference = f'JELTAN-APC-{self.submission.pk}-20261201110000'  # a later attempt
+        self.submission.save()
+
+    def charge(self, reference, amount=2_537_500, status='success'):
+        return {'reference': reference, 'status': status, 'amount': amount, 'currency': 'NGN'}
+
+    def webhook(self, data, event='charge.success'):
+        import hashlib
+        import hmac
+        import json
+        body = json.dumps({'event': event, 'data': data}).encode()
+        with self.settings(PAYSTACK_SECRET_KEY='sk_test_journal'), self.captureOnCommitCallbacks(execute=True):
+            signature = hmac.new(b'sk_test_journal', body, hashlib.sha512).hexdigest()
+            return self.client.post(
+                reverse('paystack_webhook'), body,
+                content_type='application/json', HTTP_X_PAYSTACK_SIGNATURE=signature,
+            )
+
+    def test_the_webhook_records_a_payment_the_browser_never_reported(self):
+        response = self.webhook(self.charge(self.first))
+        self.assertEqual(response.status_code, 200)
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.apc_status, Submission.APC_PAID)
+        self.assertEqual(self.submission.status, Submission.IN_PRODUCTION)
+        self.assertEqual(self.submission.apc_reference, self.first)
+        self.assertEqual(sum('Payment received' in m.subject for m in mail.outbox), 1)
+
+    def test_webhook_and_browser_together_record_it_once(self):
+        self.webhook(self.charge(self.first))
+        verify = type('R', (), {
+            'raise_for_status': lambda self: None,
+            'json': lambda self: {'data': {'status': 'success', 'amount': 2_537_500, 'currency': 'NGN'}},
+        })()
+        with patch('journal.views.requests.get', return_value=verify), self.captureOnCommitCallbacks(execute=True):
+            self.client.get(reverse('journal:apc_success'), {'reference': self.first})
+        self.assertEqual(sum('Payment received' in m.subject for m in mail.outbox), 1)
+        self.assertEqual(self.submission.events.filter(event__startswith='Article processing charge paid').count(), 1)
+
+    def test_a_short_or_failed_charge_is_not_recorded(self):
+        self.webhook(self.charge(self.first, amount=100))
+        self.webhook(self.charge(self.first, status='failed'), event='charge.failed')
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.apc_status, Submission.APC_PENDING)
+
+    def test_money_for_a_waived_charge_is_flagged_for_refund(self):
+        self.submission.apc_status = Submission.APC_WAIVED
+        self.submission.save()
+        self.webhook(self.charge(self.first))
+        self.assertTrue(self.submission.events.filter(is_public=False, event__contains='Refund').exists())
+
+    def test_membership_references_still_go_to_the_membership_handler(self):
+        self.assertIsNone(Submission.for_apc_reference('ELTAN-SUB-12-abc'))
+        self.assertIsNone(Submission.for_apc_reference('JELTAN-APC-x-1'))
+
+
+class AccountDeletionTests(JournalTestCase):
+    """JL-T7: deleting an account keeps the journal's record."""
+
+    def test_the_manuscript_survives_its_submitter(self):
+        submission = self.make_submission()
+        self.author.delete()
+        submission.refresh_from_db()
+        self.assertIsNone(submission.submitter)
+        self.assertEqual(submission.notification_email, 'author@example.com')
+        self.client.force_login(self.editor_user)
+        page = self.client.get(reverse('journal:editor_submission', args=[submission.pk]))
+        self.assertEqual(page.status_code, 200)
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class EmailDeliveryTests(JournalTestCase):
+    """JL-T9: a failed author email is reported, kept, and can be resent."""
+
+    def decide(self, submission):
+        self.client.force_login(self.editor_user)
+        return self.client.post(reverse('journal:record_decision', args=[submission.pk]), {
+            'decision': EditorialDecision.DESK_REJECT,
+            'letter_to_author': 'Thank you, but this is outside our scope.',
+        }, follow=True)
+
+    def test_a_failed_decision_letter_warns_the_editor_and_is_kept(self):
+        submission = self.make_submission()
+        with patch('journal.emails.send_now', return_value=(False, 'SMTP connection refused')):
+            page = self.decide(submission)
+
+        self.assertContains(page, 'the email to the author failed (SMTP connection refused)')
+        failure = submission.undelivered_emails.get()
+        self.assertEqual(failure.kind, UndeliveredEmail.DECISION)
+        self.assertContains(page, 'Emails the author did not receive')
+        self.assertTrue(submission.events.filter(is_public=False, event__contains='not delivered').exists())
+
+    def test_resend_delivers_it_and_clears_the_warning(self):
+        submission = self.make_submission()
+        with patch('journal.emails.send_now', return_value=(False, 'timeout')):
+            self.decide(submission)
+        failure = submission.undelivered_emails.get()
+
+        with patch('journal.emails.send_now', return_value=(False, 'timeout again')):
+            self.client.post(reverse('journal:resend_email', args=[failure.pk]))
+        failure.refresh_from_db()
+        self.assertEqual(failure.attempts, 2)
+        self.assertIsNone(failure.delivered_at)
+
+        mail.outbox = []
+        self.client.post(reverse('journal:resend_email', args=[failure.pk]))
+        failure.refresh_from_db()
+        self.assertIsNotNone(failure.delivered_at)
+        self.assertIn('outside our scope', mail.outbox[0].body)
+        page = self.client.get(reverse('journal:editor_submission', args=[submission.pk]))
+        self.assertNotContains(page, 'Emails the author did not receive')
+
+    def test_a_sent_letter_leaves_no_record(self):
+        submission = self.make_submission()
+        self.decide(submission)
+        self.assertFalse(submission.undelivered_emails.exists())
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class PublishedEmailTests(JournalTestCase):
+    """JL-T11: only the first publication emails the author."""
+
+    def publish(self, submission, title):
+        self.client.force_login(self.editor_user)
+        return self.client.post(reverse('journal:publish', args=[submission.pk]), {
+            'title': title, 'abstract': submission.abstract, 'keywords': submission.keywords,
+            'pdf': SimpleUploadedFile('article.pdf', b'%PDF-1.4', content_type='application/pdf'),
+            'licence': 'CC BY 4.0', 'is_published': 'on',
+            'authors-TOTAL_FORMS': '1', 'authors-INITIAL_FORMS': '0',
+            'authors-MIN_NUM_FORMS': '1', 'authors-MAX_NUM_FORMS': '1000',
+            'authors-0-first_name': 'Ada', 'authors-0-last_name': 'Obi',
+        })
+
+    def test_a_correction_does_not_re_announce_the_article(self):
+        submission = self.make_submission(status=Submission.PROOF_APPROVED, apc_status=Submission.APC_WAIVED)
+        self.publish(submission, submission.title)
+        self.assertEqual(sum('Published' in m.subject for m in mail.outbox), 1)
+
+        article = Article.objects.get()
+        data = {'title': 'Corrected title', 'abstract': submission.abstract, 'keywords': submission.keywords,
+                'licence': 'CC BY 4.0', 'is_published': 'on',
+                'authors-TOTAL_FORMS': '1', 'authors-INITIAL_FORMS': '1',
+                'authors-MIN_NUM_FORMS': '1', 'authors-MAX_NUM_FORMS': '1000',
+                'authors-0-id': article.authors.get().pk, 'authors-0-article': article.pk,
+                'authors-0-first_name': 'Ada', 'authors-0-last_name': 'Obi'}
+        self.client.post(reverse('journal:publish', args=[submission.pk]), data)
+        article.refresh_from_db()
+        self.assertEqual(article.title, 'Corrected Title')
+        self.assertEqual(sum('Published' in m.subject for m in mail.outbox), 1)
+
+
+class HealthCheckTests(TestCase):
+    """JL-T10: something an uptime monitor can poll."""
+
+    def test_health_answers_ok(self):
+        response = self.client.get('/healthz/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b'ok')
+
+
+class ReviewerAttachmentTests(JournalTestCase):
+    """JL-T12: a reviewer's attachment reaches the author only through an editor."""
+
+    def setUp(self):
+        super().setUp()
+        self.submission = self.make_submission()
+        self.attachment = SubmissionFile.objects.create(
+            submission=self.submission, kind=SubmissionFile.REVIEW_ATTACHMENT, file=a_file('comments.docx'),
+        )
+        self.manuscript = self.submission.files.get(kind=SubmissionFile.ANONYMISED_MANUSCRIPT)
+
+    def get(self, file_row):
+        return self.client.get(reverse('journal:submission_file', args=[file_row.pk]))
+
+    def test_the_author_cannot_download_it_by_direct_link(self):
+        self.client.force_login(self.author)
+        self.assertEqual(self.get(self.attachment).status_code, 404)
+        self.assertEqual(self.get(self.manuscript).status_code, 200)
+
+    def test_editors_can(self):
+        self.client.force_login(self.editor_user)
+        self.assertEqual(self.get(self.attachment).status_code, 200)
+
+    def test_an_editor_who_co_wrote_the_paper_is_treated_as_an_author(self):
+        SubmissionAuthor.objects.create(
+            submission=self.submission, first_name='K', last_name='B', email='editor@example.com',
+        )
+        self.client.force_login(self.editor_user)
+        self.assertEqual(self.get(self.attachment).status_code, 404)
+        self.assertEqual(self.get(self.manuscript).status_code, 200)
+
+
+class ManuscriptIdCollisionTests(JournalTestCase):
+    """JL-T13: a taken ID is skipped instead of failing the submission."""
+
+    def test_a_second_submission_reading_the_same_last_id_takes_the_next(self):
+        first = self.make_submission()
+        stale = first.manuscript_id
+        with patch.object(Submission, '_next_manuscript_id', side_effect=lambda skip=0: (
+            stale[:-4] + f'{int(stale[-4:]) + skip:04d}'
+        )):
+            second = self.make_submission()
+        self.assertNotEqual(second.manuscript_id, first.manuscript_id)
+        self.assertEqual(int(second.manuscript_id[-4:]), int(stale[-4:]) + 1)
+
+
+class ChiefTaskTests(JournalTestCase):
+    """JL-T14: assigning editors and waiving the APC are for chiefs."""
+
+    def setUp(self):
+        super().setUp()
+        self.section_editor = CustomUser.objects.create_user(
+            email='section@example.com', password='pw-for-tests-only', first_name='S', last_name='E',
+        )
+        self.section_role = JournalRole.objects.create(user=self.section_editor, role=JournalRole.EDITOR)
+        self.submission = self.make_submission(status=Submission.ACCEPTED, apc_status=Submission.APC_PENDING,
+                                               apc_amount=25000)
+
+    def test_a_section_editor_cannot_assign_or_waive(self):
+        self.client.force_login(self.section_editor)
+        assign = self.client.post(reverse('journal:assign_editor', args=[self.submission.pk]),
+                                  {'editor': self.section_role.pk})
+        waive = self.client.post(reverse('journal:waive_apc', args=[self.submission.pk]))
+        self.assertEqual((assign.status_code, waive.status_code), (404, 404))
+        self.submission.refresh_from_db()
+        self.assertIsNone(self.submission.handling_editor)
+        self.assertEqual(self.submission.apc_status, Submission.APC_PENDING)
+
+        page = self.client.get(reverse('journal:editor_submission', args=[self.submission.pk]))
+        self.assertNotContains(page, reverse('journal:assign_editor', args=[self.submission.pk]))
+        self.assertNotContains(page, reverse('journal:waive_apc', args=[self.submission.pk]))
+
+    def test_a_chief_can(self):
+        self.client.force_login(self.editor_user)
+        self.client.post(reverse('journal:assign_editor', args=[self.submission.pk]),
+                         {'editor': self.section_role.pk})
+        self.client.post(reverse('journal:waive_apc', args=[self.submission.pk]))
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.handling_editor, self.section_editor)
+        self.assertEqual(self.submission.apc_status, Submission.APC_WAIVED)
+        self.assertEqual(self.submission.status, Submission.IN_PRODUCTION)
+
+    def test_nothing_to_waive_once_paid(self):
+        self.submission.mark_apc_paid('ref')
+        self.client.force_login(self.editor_user)
+        self.client.post(reverse('journal:waive_apc', args=[self.submission.pk]))
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.apc_status, Submission.APC_PAID)

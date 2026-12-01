@@ -7,6 +7,7 @@ from functools import wraps
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, Q
@@ -46,6 +47,7 @@ from .models import (
     Submission,
     SubmissionEvent,
     SubmissionFile,
+    UndeliveredEmail,
 )
 from .views import journal_context
 
@@ -79,10 +81,41 @@ def chief_required(view):
     return wrapper
 
 
+def _handled_submission(request, pk, queryset=None):
+    """The manuscript, unless this editor is one of its authors (conflict of interest)."""
+    submission_row = get_object_or_404(queryset if queryset is not None else Submission, pk=pk)
+    _refuse_conflict(request, submission_row)
+    return submission_row
+
+
+def _handled_assignment(request, pk):
+    assignment = get_object_or_404(ReviewAssignment.objects.select_related('submission'), pk=pk)
+    _refuse_conflict(request, assignment.submission)
+    return assignment
+
+
+def _refuse_conflict(request, submission_row):
+    if submission_row.has_conflict(request.user):
+        raise PermissionDenied(
+            'You are an author of this manuscript, so another editor must handle it.'
+        )
+
+
+def _conflicted_ids(user):
+    """Manuscripts this editor wrote — left out of their queue entirely."""
+    mine = Q(submitter=user)
+    if user.email:
+        mine |= Q(authors__email__iexact=user.email)
+    return Submission.objects.filter(mine).values('pk')
+
+
 @editor_required
 def dashboard(request):
     """The editorial queue, ordered by what is actually waiting on someone."""
-    submissions = Submission.objects.select_related('section', 'handling_editor').prefetch_related('authors')
+    submissions = (
+        Submission.objects.select_related('section', 'handling_editor').prefetch_related('authors')
+        .exclude(pk__in=_conflicted_ids(request.user))
+    )
 
     status_filter = request.GET.get('status', 'open')
     if status_filter == 'open':
@@ -127,19 +160,19 @@ def dashboard(request):
 @editor_required
 def submission(request, pk):
     """Everything an editor needs on one manuscript, including author identities."""
-    submission_row = get_object_or_404(
+    submission_row = _handled_submission(
+        request, pk,
         Submission.objects.select_related('section', 'handling_editor')
         .prefetch_related('authors', 'files', 'review_assignments', 'decisions'),
-        pk=pk,
     )
 
     return render(
         request, 'journal/editor/submission.html',
-        _submission_context(submission_row),
+        _submission_context(submission_row, user=request.user),
     )
 
 
-def _submission_context(submission_row, decision_form=None):
+def _submission_context(submission_row, decision_form=None, user=None):
     """The editor's view of one manuscript.
 
     One place, because the decision form re-renders this page when it fails
@@ -157,14 +190,19 @@ def _submission_context(submission_row, decision_form=None):
         editors=JournalRole.objects.filter(is_active=True).select_related('user'),
         screening_reports=submission_row.screening_reports.select_related('screened_by'),
         needs_screening=submission_row.status == Submission.SUBMITTED,
+        may_screen=_may_screen(submission_row),
         is_screened=submission_row.is_screened,
         proofs=submission_row.proofs.all(),
         latest_proof=submission_row.latest_proof,
         in_production=submission_row.status in Submission.PRODUCTION_STATUSES,
-        can_publish=submission_row.status in (
+        show_production=submission_row.status in (
             Submission.PRODUCTION_STATUSES + [Submission.ACCEPTED]
         ),
+        can_publish=(
+            submission_row.status in PUBLISHABLE_STATUSES and JournalRole.is_chief(user)
+        ),
         article=getattr(submission_row, 'article', None),
+        undelivered=submission_row.undelivered_emails.filter(delivered_at__isnull=True),
     )
 
 
@@ -176,6 +214,46 @@ def _files_by_round(submission_row):
     return sorted(grouped.items(), reverse=True)
 
 
+# New and resubmitted papers are screened as they arrive.
+SCREENING_ENTRY_STATUSES = [Submission.SUBMITTED, Submission.RESUBMITTED]
+# A revision sent straight to another round of review still has to be screened
+# before reviewers are invited, which can only happen once per round.
+SCREENING_CATCH_UP_STATUSES = [Submission.EDITORIAL_SCREENING, Submission.UNDER_REVIEW]
+
+
+def _may_screen(submission_row):
+    """Once per round, and never after the paper has moved on to a decision."""
+    return (
+        submission_row.status in SCREENING_ENTRY_STATUSES + SCREENING_CATCH_UP_STATUSES
+        and not submission_row.is_screened
+    )
+
+
+def _told_author(request, result, done):
+    """Report an editorial step, and say so plainly when the author was not emailed."""
+    ok, error = result
+    if ok:
+        messages.success(request, done)
+    else:
+        messages.warning(
+            request,
+            f'{done} But the email to the author failed ({error}). '
+            'It is listed on the manuscript page so you can resend it.',
+        )
+
+
+def _refuse_outside_production(request, submission_row):
+    """Copyedits and proofs belong to accepted papers whose charge is settled."""
+    if submission_row.status in Submission.PRODUCTION_STATUSES:
+        return None
+    messages.error(
+        request,
+        'Copyedits and proofs are for accepted manuscripts in production, '
+        'after the charge is paid or waived.',
+    )
+    return redirect('journal:editor_submission', pk=submission_row.pk)
+
+
 @editor_required
 def screen(request, pk):
     """Administrative screening: the technical check before an editor sees it.
@@ -184,7 +262,14 @@ def screen(request, pk):
     the author for correction, which is not a rejection and keeps the same
     manuscript record.
     """
-    submission_row = get_object_or_404(Submission, pk=pk)
+    submission_row = _handled_submission(request, pk)
+    if not _may_screen(submission_row):
+        messages.error(
+            request,
+            'Screening is for new and resubmitted manuscripts. This one has already '
+            'been screened for this round, or has moved past that stage.',
+        )
+        return redirect('journal:editor_submission', pk=pk)
     form = ScreeningForm(request.POST or None)
 
     if request.method == 'POST' and form.is_valid():
@@ -197,9 +282,10 @@ def screen(request, pk):
             report.screened_by = request.user
             report.save()
 
-            submission_row.status = (
-                Submission.EDITORIAL_SCREENING if passed else Submission.RETURNED
-            )
+            if not passed:
+                submission_row.status = Submission.RETURNED
+            elif submission_row.status in SCREENING_ENTRY_STATUSES:
+                submission_row.status = Submission.EDITORIAL_SCREENING
             submission_row.save(update_fields=['status', 'updated_at'])
             submission_row.log(
                 'Passed administrative screening' if passed
@@ -209,11 +295,11 @@ def screen(request, pk):
             )
 
         if passed:
-            emails.send_screening_passed(submission_row, request)
-            messages.success(request, 'Screening passed — the manuscript is ready for an editorial decision.')
+            _told_author(request, emails.deliver(submission_row, UndeliveredEmail.SCREENING_PASSED, request=request),
+                         'Screening passed — the manuscript is ready for an editorial decision.')
         else:
-            emails.send_returned_to_author(submission_row, report, request)
-            messages.success(request, 'Returned to the author with your notes.')
+            _told_author(request, emails.deliver(submission_row, UndeliveredEmail.RETURNED, report.pk, request),
+                         'Returned to the author with your notes.')
         return redirect('journal:editor_submission', pk=pk)
 
     return render(request, 'journal/editor/screen.html', journal_context(
@@ -227,7 +313,10 @@ def screen(request, pk):
 @editor_required
 def upload_copyedit(request, pk):
     """Store the copyedited manuscript against the paper."""
-    submission_row = get_object_or_404(Submission, pk=pk)
+    submission_row = _handled_submission(request, pk)
+    refused = _refuse_outside_production(request, submission_row)
+    if refused:
+        return refused
     form = CopyeditForm(request.POST or None, request.FILES or None)
 
     if request.method == 'POST' and form.is_valid():
@@ -254,7 +343,10 @@ def upload_copyedit(request, pk):
 @editor_required
 def send_proof(request, pk):
     """Send a typeset proof to the author for approval."""
-    submission_row = get_object_or_404(Submission, pk=pk)
+    submission_row = _handled_submission(request, pk)
+    refused = _refuse_outside_production(request, submission_row)
+    if refused:
+        return refused
     form = ProofForm(request.POST or None, request.FILES or None)
 
     if request.method == 'POST' and form.is_valid():
@@ -273,14 +365,8 @@ def send_proof(request, pk):
             submission_row.save(update_fields=['status', 'updated_at'])
             submission_row.log(f'Proof v{proof.version} sent to the author', actor=request.user)
 
-        ok, error = emails.send_proof_to_author(proof, request)
-        if ok:
-            messages.success(request, 'The proof has been sent to the author for approval.')
-        else:
-            messages.warning(
-                request,
-                f'The proof was saved, but the email failed: {error}. The author has not been told.',
-            )
+        _told_author(request, emails.deliver(submission_row, UndeliveredEmail.PROOF, proof.pk, request),
+                     'The proof has been saved and sent to the author for approval.')
         return redirect('journal:editor_submission', pk=pk)
 
     return render(request, 'journal/editor/proof.html', journal_context(
@@ -288,10 +374,10 @@ def send_proof(request, pk):
     ))
 
 
-@editor_required
+@chief_required
 def assign_editor(request, pk):
-    """Hand a manuscript to a handling editor."""
-    submission_row = get_object_or_404(Submission, pk=pk)
+    """Hand a manuscript to a handling editor. A chief's task (JL-T14)."""
+    submission_row = _handled_submission(request, pk)
     if request.method != 'POST':
         return redirect('journal:editor_submission', pk=pk)
 
@@ -303,6 +389,9 @@ def assign_editor(request, pk):
         return redirect('journal:editor_submission', pk=pk)
 
     role = get_object_or_404(JournalRole, pk=editor_id, is_active=True)
+    if submission_row.has_conflict(role.user):
+        messages.error(request, 'That editor is an author of this manuscript. Choose another editor.')
+        return redirect('journal:editor_submission', pk=pk)
     submission_row.handling_editor = role.user
     submission_row.save(update_fields=['handling_editor', 'updated_at'])
     submission_row.log(
@@ -317,7 +406,7 @@ def assign_editor(request, pk):
 @editor_required
 def invite_reviewer(request, pk):
     """Invite a reviewer for the current round."""
-    submission_row = get_object_or_404(Submission, pk=pk)
+    submission_row = _handled_submission(request, pk)
 
     # The screening gate. Administrative screening is where a manuscript's
     # anonymity is verified, so inviting a reviewer before it has passed would
@@ -379,7 +468,7 @@ def _find_user(email):
 
 @editor_required
 def resend_invitation(request, pk):
-    assignment = get_object_or_404(ReviewAssignment, pk=pk)
+    assignment = _handled_assignment(request, pk)
     if request.method != 'POST':
         return redirect('journal:editor_submission', pk=assignment.submission_id)
 
@@ -393,7 +482,7 @@ def resend_invitation(request, pk):
 
 @editor_required
 def remind_reviewer(request, pk):
-    assignment = get_object_or_404(ReviewAssignment, pk=pk)
+    assignment = _handled_assignment(request, pk)
     if request.method != 'POST':
         return redirect('journal:editor_submission', pk=assignment.submission_id)
 
@@ -409,7 +498,7 @@ def remind_reviewer(request, pk):
 
 @editor_required
 def cancel_review(request, pk):
-    assignment = get_object_or_404(ReviewAssignment, pk=pk)
+    assignment = _handled_assignment(request, pk)
     if request.method != 'POST':
         return redirect('journal:editor_submission', pk=assignment.submission_id)
 
@@ -431,7 +520,7 @@ def record_decision(request, pk):
     ``EditorialDecision.RESULTING_STATUS``, so a decision can never be recorded
     without the paper actually moving.
     """
-    submission_row = get_object_or_404(Submission, pk=pk)
+    submission_row = _handled_submission(request, pk)
     form = DecisionForm(request.POST or None, submission=submission_row)
 
     if request.method == 'POST' and form.is_valid():
@@ -440,6 +529,10 @@ def record_decision(request, pk):
             decision.submission = submission_row
             decision.round = submission_row.current_round
             decision.editor = request.user
+            if decision.decision in EditorialDecision.INTERNAL_DECISIONS:
+                # The author is not written to about an internal move, and the
+                # reviews that arrive later must wait for the real decision.
+                decision.share_reviews_with_author = False
             decision.save()
 
             submission_row.status = EditorialDecision.RESULTING_STATUS[decision.decision]
@@ -461,36 +554,49 @@ def record_decision(request, pk):
                 ):
                     assignment.cancel()
 
-        reviews = list(
-            submission_row.review_assignments.filter(
-                round=decision.round, status=ReviewAssignment.SUBMITTED,
-            )
-        )
+        done = f'Decision recorded: {decision.get_decision_display()}.'
         # Sending a paper for review is an internal move — the author is told
         # when the outcome arrives, not every time it changes desk.
-        internal_only = [
-            EditorialDecision.SEND_FOR_REVIEW, EditorialDecision.ANOTHER_ROUND,
-        ]
         if decision.decision == EditorialDecision.ACCEPT and submission_row.apc_is_due:
-            emails.send_acceptance_with_apc(submission_row, request)
-        elif decision.decision not in internal_only:
-            emails.send_decision(submission_row, decision, reviews, request)
-
-        messages.success(request, f'Decision recorded: {decision.get_decision_display()}.')
+            _told_author(request, emails.deliver(submission_row, UndeliveredEmail.ACCEPTANCE, request=request), done)
+        elif decision.decision not in EditorialDecision.INTERNAL_DECISIONS:
+            _told_author(request, emails.deliver(submission_row, UndeliveredEmail.DECISION, decision.pk, request), done)
+        else:
+            messages.success(request, done)
         return redirect('journal:editor_submission', pk=pk)
 
     messages.error(request, 'Please correct the decision form.')
     return render(
         request, 'journal/editor/submission.html',
-        _submission_context(submission_row, decision_form=form),
+        _submission_context(submission_row, decision_form=form, user=request.user),
     )
 
 
 @editor_required
+def resend_email(request, pk):
+    """Try an author email that failed again (JL-T9)."""
+    failure = get_object_or_404(UndeliveredEmail.objects.select_related('submission'), pk=pk)
+    _refuse_conflict(request, failure.submission)
+    if request.method == 'POST' and failure.delivered_at is None:
+        ok, error = emails.deliver(failure.submission, failure.kind, failure.object_id, request)
+        if ok:
+            messages.success(request, f'{failure.get_kind_display()} sent.')
+        else:
+            messages.error(request, f'It failed again: {error}')
+    return redirect('journal:editor_submission', pk=failure.submission_id)
+
+
+@chief_required
 def waive_apc(request, pk):
-    """Waive the charge for one paper — hardship, invited papers, editorials."""
-    submission_row = get_object_or_404(Submission, pk=pk)
+    """Waive the charge for one paper — hardship, invited papers, editorials.
+
+    A chief's task (JL-T14): it is the journal giving up money.
+    """
+    submission_row = _handled_submission(request, pk)
     if request.method != 'POST':
+        return redirect('journal:editor_submission', pk=pk)
+    if not submission_row.apc_is_due:
+        messages.error(request, 'There is no charge waiting to be paid on this manuscript.')
         return redirect('journal:editor_submission', pk=pk)
 
     submission_row.apc_status = Submission.APC_WAIVED
@@ -502,16 +608,33 @@ def waive_apc(request, pk):
     return redirect('journal:editor_submission', pk=pk)
 
 
-@editor_required
+PUBLISHABLE_STATUSES = Submission.PRODUCTION_STATUSES + [Submission.PUBLISHED]
+
+
+@chief_required
 def publish(request, pk):
     """Turn an accepted manuscript into a published article.
 
     The form is pre-filled from the manuscript — title, abstract, keywords and
     the author list — because retyping metadata at the last step is where
     published records pick up errors.
+
+    Only editors-in-chief and managing editors publish, and only a paper in
+    production: accepted, with its charge paid or waived. A published article
+    stays editable here for corrections.
     """
-    submission_row = get_object_or_404(Submission, pk=pk)
+    submission_row = _handled_submission(request, pk)
+    if submission_row.status not in PUBLISHABLE_STATUSES:
+        messages.error(
+            request,
+            'Only an accepted manuscript in production can be published — '
+            'it needs an acceptance decision and its charge paid or waived first.',
+        )
+        return redirect('journal:editor_submission', pk=pk)
     article = getattr(submission_row, 'article', None)
+    # Read before the form touches the instance: only the first publication
+    # emails the author, never a later correction (JL-T11).
+    was_published = bool(article and article.pk and article.is_published)
 
     if article is None:
         article = Article(
@@ -562,9 +685,11 @@ def publish(request, pk):
                 submission_row.save(update_fields=['status', 'updated_at'])
                 submission_row.log('Published', actor=request.user)
 
-        if published_article.is_published:
-            emails.send_published(published_article, request)
-            messages.success(request, 'The article is published and the author has been told.')
+        if published_article.is_published and not was_published:
+            _told_author(request, emails.deliver(submission_row, UndeliveredEmail.PUBLISHED, request=request),
+                         'The article is published and the author has been told.')
+        elif published_article.is_published:
+            messages.success(request, 'Correction saved. The author was not emailed again.')
         else:
             messages.success(request, 'Saved. The article is not public until you tick "Publish now".')
         return redirect('journal:editor_submission', pk=pk)
@@ -865,11 +990,12 @@ def portal(request):
     and what is stuck — which is what an editor-in-chief or an administrator is
     actually looking for, and what no per-manuscript page can show.
     """
-    submissions = Submission.objects.select_related('section', 'handling_editor')
+    conflicted = _conflicted_ids(request.user)
+    submissions = Submission.objects.select_related('section', 'handling_editor').exclude(pk__in=conflicted)
 
     decisions = EditorialDecision.objects.select_related(
         'submission', 'submission__section', 'editor',
-    )
+    ).exclude(submission__in=conflicted)
 
     filters = {
         'decision': request.GET.get('decision', ''),
@@ -908,6 +1034,7 @@ def portal(request):
         editors=JournalRole.objects.filter(is_active=True).select_related('user'),
         statistics=statistics,
         events=SubmissionEvent.objects.select_related('submission', 'actor')
+                                      .exclude(submission__in=conflicted)
                                       .order_by('-created_at')[:30],
         issues=Issue.objects.all()[:8],
         my_role=JournalRole.describe(request.user),
@@ -1021,7 +1148,7 @@ def article_create(request):
         typeset.typeset(saved)
 
         if saved.is_published and form.cleaned_data.get('notify_authors'):
-            emails.send_published(saved, request)
+            _announce_published(request, saved)
         messages.success(
             request,
             f'"{saved.title[:60]}" published.' if saved.is_published
@@ -1039,6 +1166,17 @@ def article_create(request):
     return render(request, 'journal/editor/article_form.html', journal_context(
         nav='editor', form=form, formset=formset, article=None,
     ))
+
+
+def _announce_published(request, article):
+    """Email the author that the article is live; warn the editor if it fails."""
+    if article.submission_id:
+        ok, error = emails.deliver(article.submission, UndeliveredEmail.PUBLISHED, request=request)
+    else:
+        ok, error = emails.send_published(article, request)
+    if not ok:
+        messages.warning(request, f'The "published" email to the author failed ({error}).')
+    return ok
 
 
 @chief_required
@@ -1079,8 +1217,8 @@ def article_edit(request, pk):
         # Only on the transition: editing the pages of a live article must not
         # email its authors again.
         if saved.is_published and not was_published and form.cleaned_data.get('notify_authors'):
-            emails.send_published(saved, request)
-            messages.success(request, 'The article is published and the authors have been told.')
+            if _announce_published(request, saved):
+                messages.success(request, 'The article is published and the authors have been told.')
         else:
             messages.success(request, 'Saved.')
         return redirect('journal:editor_articles')

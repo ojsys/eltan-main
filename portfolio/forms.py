@@ -29,5 +29,5 @@ class AchievementForm(forms.ModelForm):
 class ProfileForm(forms.ModelForm):
     class Meta:
         model = PortfolioProfile
-        fields = ['headline', 'bio', 'cpd_goal_hours']
-        widgets = {'bio': forms.Textarea(attrs={'rows': 3})}
+        # The headline and bio are edited on the public profile and copied here.
+        fields = ['cpd_goal_hours']

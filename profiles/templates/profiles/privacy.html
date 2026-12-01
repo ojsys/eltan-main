@@ -1,0 +1,46 @@
+{% extends 'base.html' %}
+
+{% block title %}Privacy and account | ELTAN{% endblock %}
+{% block extra_css %}<meta name="robots" content="noindex">{% include 'profiles/_styles.html' %}{% endblock %}
+
+{% block content %}
+<section class="page-header">
+    <div class="container"><p class="subtitle">My profile</p><h1>Privacy and account</h1></div>
+</section>
+
+<section class="content-container">
+<div class="pr-wrap pr-stack" style="max-width:720px;">
+    {% if messages %}{% for message in messages %}
+        <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %}">{{ message }}</div>
+    {% endfor %}{% endif %}
+
+    <div class="card-modern"><div class="card-body">
+        <h2 class="pr-section-title">Your profile</h2>
+        <p style="color:#616161;">Choose who sees each part of your profile on the <a href="{% url 'profiles:edit' %}" style="color:#C5630C;">edit page</a>. Your email and phone are private unless you change them.</p>
+        {% if profile.is_published %}
+        <form method="post" action="{% url 'profiles:set_published' %}">{% csrf_token %}<input type="hidden" name="publish" value="0">
+            <button type="submit" class="btn-modern btn-outline-modern"><span class="material-icons">visibility_off</span> Unpublish my profile</button>
+        </form>
+        <p style="color:#757575; font-size:.85rem; margin:.5rem 0 0;">Unpublishing hides your profile and updates from everyone else straight away. You can publish again at any time.</p>
+        {% else %}
+        <p style="margin:0;">Your profile is <strong>not published</strong>: only you can see it.</p>
+        {% endif %}
+    </div></div>
+
+    <div class="card-modern"><div class="card-body">
+        <h2 class="pr-section-title">Delete my account</h2>
+        {% if pending %}
+        <p style="margin:0;">You asked for your account to be deleted on {{ pending.created_at|date:"j F Y" }}. ELTAN will confirm by email when it is done.</p>
+        {% else %}
+        <p style="color:#616161;">Under the Nigeria Data Protection Act 2023 you can ask ELTAN to delete your personal data. Certificates already issued to you will no longer be verifiable.</p>
+        <form method="post" novalidate>
+            {% csrf_token %}
+            <div class="pr-field"><label for="{{ form.reason.id_for_label }}">{{ form.reason.label }}</label>{{ form.reason }}</div>
+            <div class="pr-field"><label style="font-weight:400; display:flex; gap:.5rem; align-items:flex-start;">{{ form.confirm }} {{ form.confirm.label }}</label>{{ form.confirm.errors }}</div>
+            <button type="submit" class="btn-modern btn-outline-modern" style="color:#C62828; border-color:#C62828;"><span class="material-icons">delete_forever</span> Request deletion</button>
+        </form>
+        {% endif %}
+    </div></div>
+</div>
+</section>
+{% endblock %}

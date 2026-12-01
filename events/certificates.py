@@ -17,7 +17,10 @@ Latin-1, and a certificate that prints "Ng■z■" for Ngọzị is worse than n
 import io
 import logging
 import os
+from dataclasses import dataclass
 from urllib.parse import urlencode
+
+import qrcode
 
 from django.conf import settings
 from django.contrib.staticfiles import finders
@@ -81,25 +84,59 @@ def _file_path_or_reader(field):
             field.close()
 
 
+DEFAULT_STATEMENT = 'attended and took part in'
+
+
+@dataclass
+class Artwork:
+    """A designer's PDF and where on it the name goes."""
+
+    file: object
+    name_x: float
+    name_baseline: float
+    name_max_width: float
+    name_font_size: float
+
+
+def _artwork(setup):
+    """The artwork an event's certificates are printed on, or None for the house design."""
+    if setup is None:
+        return None
+    if setup.certificate_template:
+        return Artwork(setup.certificate_template, setup.certificate_name_x, setup.certificate_name_baseline,
+                       setup.certificate_name_max_width, setup.certificate_name_font_size)
+    template = setup.template
+    if template and template.artwork:
+        return Artwork(template.artwork, template.name_x, template.name_baseline,
+                       template.name_max_width, template.name_font_size)
+    return None
+
+
 def render(certificate, verify_url=''):
-    """The finished certificate as PDF bytes."""
+    """The finished certificate as PDF bytes.
+
+    `verify_url` is the full address of the public verification page; it is
+    printed under the id and encoded in the QR code.
+    """
     _fonts()
     setup = getattr(certificate.event, 'setup', None)
-    if setup and setup.certificate_template:
+    artwork = _artwork(setup)
+    if artwork:
         try:
-            return _onto_artwork(certificate, setup, verify_url)
+            return _onto_artwork(certificate, artwork, verify_url)
         except Exception:                                # noqa: BLE001
             # Broken artwork should not stop someone receiving what they earned.
             logger.exception('Uploaded certificate artwork failed for event %s', certificate.event.pk)
-    return _house_certificate(certificate, verify_url)
+    template = setup.template if setup else None
+    return _house_certificate(certificate, verify_url, template)
 
 
-def _onto_artwork(certificate, setup, verify_url):
-    setup.certificate_template.open('rb')
+def _onto_artwork(certificate, artwork, verify_url):
+    artwork.file.open('rb')
     try:
-        reader = PdfReader(io.BytesIO(setup.certificate_template.read()))
+        reader = PdfReader(io.BytesIO(artwork.file.read()))
     finally:
-        setup.certificate_template.close()
+        artwork.file.close()
     page = reader.pages[0]
     width, height = float(page.mediabox.width), float(page.mediabox.height)
 
@@ -107,15 +144,16 @@ def _onto_artwork(certificate, setup, verify_url):
     sheet = canvas.Canvas(overlay, pagesize=(width, height))
     size = _fit(
         certificate.participant_name, 'EvtSerifBoldItalic',
-        setup.certificate_name_font_size * (height / 595.3), width * setup.certificate_name_max_width,
+        artwork.name_font_size * (height / 595.3), width * artwork.name_max_width,
     )
     sheet.setFont('EvtSerifBoldItalic', size)
     sheet.setFillColorRGB(*NAVY)
     sheet.drawCentredString(
-        width * setup.certificate_name_x, height * (1 - setup.certificate_name_baseline),
+        width * artwork.name_x, height * (1 - artwork.name_baseline),
         certificate.participant_name,
     )
     _print_reference(sheet, certificate, verify_url, width * 0.057, height * 0.078)
+    _qr(sheet, verify_url, width - width * 0.057 - 62, height * 0.078 - 14, 62)
     sheet.save()
 
     page.merge_page(PdfReader(io.BytesIO(overlay.getvalue())).pages[0])
@@ -132,7 +170,21 @@ def _print_reference(sheet, certificate, verify_url, x, y):
     sheet.setFillColorRGB(*GREY)
     sheet.drawString(x, y, f'Certificate ID: {certificate.certificate_id}')
     if verify_url:
-        sheet.drawString(x, y - 9, f'Verify at {verify_url}')
+        sheet.drawString(x, y - 9, f"Verify at {verify_url.split('://', 1)[-1]}")
+
+
+def _qr(sheet, verify_url, x, y, size):
+    """A QR code of the verification page, so a phone can check the paper copy."""
+    if not verify_url:
+        return
+    code = qrcode.QRCode(border=1, error_correction=qrcode.constants.ERROR_CORRECT_M)
+    code.add_data(verify_url)
+    code.make(fit=True)
+    image = code.make_image(fill_color='black', back_color='white')
+    buffer = io.BytesIO()
+    image.save(buffer, format='PNG')
+    buffer.seek(0)
+    sheet.drawImage(ImageReader(buffer), x, y, size, size)
 
 
 def _metadata(writer, certificate):
@@ -143,7 +195,7 @@ def _metadata(writer, certificate):
     })
 
 
-def _house_certificate(certificate, verify_url):
+def _house_certificate(certificate, verify_url, template=None):
     width, height = landscape(A4)
     out = io.BytesIO()
     sheet = canvas.Canvas(out, pagesize=(width, height))
@@ -190,7 +242,7 @@ def _house_certificate(certificate, verify_url):
     y -= 34
     sheet.setFillColorRGB(*INK)
     sheet.setFont('EvtSerif', 12.5)
-    sheet.drawCentredString(centre, y, 'took part in and completed the post-event activity for')
+    sheet.drawCentredString(centre, y, (template.statement if template else '') or DEFAULT_STATEMENT)
     y -= 24
     sheet.setFillColorRGB(*NAVY)
     sheet.setFont('EvtSerifBold', 15)
@@ -214,17 +266,19 @@ def _house_certificate(certificate, verify_url):
     sheet.setFont('EvtSans', 10)
     sheet.drawCentredString(centre, y - 2, '   ·   '.join(details))
 
-    _signatures(sheet, width)
+    _signatures(sheet, width, template)
     _print_reference(sheet, certificate, verify_url, 48, 50)
+    _qr(sheet, verify_url, width - 48 - 58, 40, 58)
 
     sheet.showPage()
     sheet.save()
     return out.getvalue()
 
 
-def _signatures(sheet, width):
+def _signatures(sheet, width, template=None):
     """The officers' signatures, spread evenly across the foot of the page."""
-    signatories = CertificateSignatory.for_certificate()[:3]
+    chosen = list(template.signatories.order_by('order', 'pk')) if template else []
+    signatories = (chosen or list(CertificateSignatory.for_certificate()))[:3]
     if not signatories:
         return
     slot = (width - 160) / len(signatories)

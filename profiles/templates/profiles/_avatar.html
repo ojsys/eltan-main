@@ -1,0 +1,2 @@
+{# A profile photo, or the member's initials. Pass profile; optional cls. #}
+{% if profile.photo %}<img src="{{ profile.photo.url }}" alt="{{ profile.full_name }}" class="pr-avatar {{ cls }}" loading="lazy">{% else %}<span class="pr-avatar {{ cls }}" aria-hidden="true">{{ profile.initials }}</span>{% endif %}

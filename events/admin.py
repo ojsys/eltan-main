@@ -1,5 +1,6 @@
 import csv
 
+from django import forms
 from django.contrib import admin, messages
 from django.http import HttpResponse
 from django.urls import reverse
@@ -9,13 +10,67 @@ from membership.models import Events
 
 from . import services
 from .models import (
+    CertificateLog,
+    CertificateTemplate,
     EventAnswer,
     EventCertificate,
     EventQuestion,
     EventRegistration,
     EventResponse,
     EventSetup,
+    EventSpeaker,
+    EventType,
 )
+
+
+@admin.register(EventType)
+class EventTypeAdmin(admin.ModelAdmin):
+    list_display = ('name', 'order', 'certificate_template')
+    list_editable = ('order', 'certificate_template')
+    prepopulated_fields = {'slug': ('name',)}
+
+
+@admin.register(CertificateTemplate)
+class CertificateTemplateAdmin(admin.ModelAdmin):
+    list_display = ('name', 'has_artwork', 'used_by')
+    filter_horizontal = ('signatories',)
+    fieldsets = (
+        (None, {'fields': ('name', 'statement', 'signatories')}),
+        ('Designed artwork (optional)', {
+            'description': 'Upload a designer\'s PDF to print names onto it instead of using the standard design.',
+            'fields': ('artwork', ('name_x', 'name_baseline'), ('name_max_width', 'name_font_size')),
+        }),
+    )
+
+    @admin.display(boolean=True, description='Artwork')
+    def has_artwork(self, obj):
+        return bool(obj.artwork)
+
+    @admin.display(description='Event types')
+    def used_by(self, obj):
+        return ', '.join(t.name for t in obj.event_types.all()) or '—'
+
+
+def registrants_csv(registrations, filename='event-registrants.csv'):
+    """Registrants and their attendance, one row each (EV-12)."""
+    response = HttpResponse(content_type='text/csv; charset=utf-8')
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    writer = csv.writer(response)
+    writer.writerow(['Event', 'First name', 'Last name', 'Email', 'Phone', 'Member', 'Status',
+                     'Ticket ID', 'Amount', 'Registered', 'Attended', 'Attended at', 'How recorded',
+                     'Certificate ID'])
+    rows = registrations.select_related('event', 'certificate').order_by('event__event_date', 'last_name')
+    for r in rows:
+        certificate = getattr(r, 'certificate', None)
+        writer.writerow([
+            r.event.event_title, r.first_name, r.last_name, r.email, r.phone,
+            'yes' if r.is_member else 'no', r.get_status_display(), r.ticket_id or '', r.amount,
+            r.created_at.strftime('%Y-%m-%d %H:%M'), 'yes' if r.attended else 'no',
+            r.attended_at.strftime('%Y-%m-%d %H:%M') if r.attended_at else '',
+            r.get_attendance_method_display() if r.attended else '',
+            certificate.certificate_id if certificate else '',
+        ])
+    return response
 
 
 class EventSetupInline(admin.StackedInline):
@@ -24,8 +79,11 @@ class EventSetupInline(admin.StackedInline):
     extra = 0
     max_num = 1
     fieldsets = (
+        ('Event', {'fields': (
+            ('event_type', 'mode'), ('starts_at', 'ends_at'), ('is_cancelled', 'cancellation_note'),
+        )}),
         ('Registration', {'fields': (
-            'accepts_registrations', 'starts_at', 'registration_closes_at',
+            'accepts_registrations', 'registration_closes_at', ('members_only', 'waitlist_enabled'),
             ('member_fee', 'guest_fee'), 'join_link', 'joining_instructions',
         )}),
         ('Post-event activity', {
@@ -33,7 +91,7 @@ class EventSetupInline(admin.StackedInline):
             'fields': ('activity_is_open', 'activity_closes_at', 'attendance_code', 'activity_intro'),
         }),
         ('Certificate', {'fields': (
-            'issues_certificates', 'certificate_title', 'cpd_hours', 'certificate_template',
+            'issues_certificates', 'certificate_title', 'cpd_hours', 'certificate_design', 'certificate_template',
             ('certificate_name_x', 'certificate_name_baseline'),
             ('certificate_name_max_width', 'certificate_name_font_size'),
         )}),
@@ -50,16 +108,72 @@ class EventQuestionInline(admin.TabularInline):
     )
 
 
+class EventSpeakerInline(admin.TabularInline):
+    model = EventSpeaker
+    extra = 0
+    fields = ('order', 'name', 'role', 'photo', 'bio')
+
+
 admin.site.unregister(Events)
 
 
 @admin.register(Events)
 class EventsAdmin(admin.ModelAdmin):
-    list_display = ('event_title', 'event_date', 'event_location', 'is_published',
-                    'takes_registrations', 'confirmed_registrations', 'certificates_issued')
-    list_filter = ('is_published',)
+    list_display = ('event_title', 'event_date', 'event_type', 'status', 'is_published',
+                    'takes_registrations', 'confirmed_registrations', 'attended', 'certificates_issued',
+                    'check_in_link')
+    list_filter = ('is_published', 'setup__event_type', 'setup__mode', 'setup__is_cancelled')
     search_fields = ('event_title', 'event_location')
-    inlines = [EventSetupInline, EventQuestionInline]
+    inlines = [EventSetupInline, EventSpeakerInline, EventQuestionInline]
+    actions = ['issue_certificates', 'offer_places_to_waitlist', 'export_registrants']
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related('setup__event_type')
+
+    @admin.display(description='Type')
+    def event_type(self, obj):
+        setup = getattr(obj, 'setup', None)
+        return setup.event_type if setup and setup.event_type else '—'
+
+    @admin.display(description='Status')
+    def status(self, obj):
+        setup = getattr(obj, 'setup', None)
+        return setup.status_label if setup else ('Published' if obj.is_published else 'Draft')
+
+    @admin.display(description='Attended')
+    def attended(self, obj):
+        return obj.registrations.filter(status=EventRegistration.CONFIRMED, attended_at__isnull=False).count()
+
+    @admin.display(description='Door')
+    def check_in_link(self, obj):
+        if not getattr(obj, 'setup', None):
+            return '—'
+        return format_html('<a href="{}" target="_blank">Check in</a>', reverse('events:check_in', args=[obj.pk]))
+
+    @admin.action(description='Issue certificates to everyone marked as attended (and email them)')
+    def issue_certificates(self, request, queryset):
+        issued = emailed = 0
+        for event in queryset.select_related('setup'):
+            if not getattr(event, 'setup', None):
+                continue
+            done, sent = services.issue_certificates(event, by=request.user)
+            issued, emailed = issued + done, emailed + sent
+        level = messages.SUCCESS if issued == emailed else messages.WARNING
+        self.message_user(
+            request,
+            f'{issued} certificate(s) issued, {emailed} emailed'
+            + ('' if issued == emailed else ' — see "Email error" on each certificate for the rest') + '.',
+            level,
+        )
+
+    @admin.action(description='Offer open places to the waitlist')
+    def offer_places_to_waitlist(self, request, queryset):
+        offered = sum(services.promote_waitlist(event) for event in queryset.select_related('setup'))
+        self.message_user(request, f'{offered} place(s) offered from the waitlist.', messages.SUCCESS)
+
+    @admin.action(description='Export registrants and attendance (CSV)')
+    def export_registrants(self, request, queryset):
+        return registrants_csv(EventRegistration.objects.filter(event__in=queryset))
 
     @admin.display(boolean=True, description='Registers here')
     def takes_registrations(self, obj):
@@ -85,17 +199,89 @@ class EventAnswerInline(admin.TabularInline):
     can_delete = False
 
 
+class AttendedFilter(admin.SimpleListFilter):
+    title = 'attendance'
+    parameter_name = 'attended'
+
+    def lookups(self, request, model_admin):
+        return [('yes', 'Attended'), ('no', 'Not marked as attended')]
+
+    def queryset(self, request, queryset):
+        if self.value() == 'yes':
+            return queryset.filter(attended_at__isnull=False)
+        if self.value() == 'no':
+            return queryset.filter(status=EventRegistration.CONFIRMED, attended_at__isnull=True)
+        return queryset
+
+
 @admin.register(EventRegistration)
 class EventRegistrationAdmin(admin.ModelAdmin):
     list_display = ('full_name', 'email', 'event', 'is_member', 'amount', 'status', 'ticket_id',
-                    'activity_done', 'confirmation_ok', 'created_at')
-    list_filter = ('status', 'is_member', 'event')
+                    'attended_flag', 'activity_done', 'has_certificate', 'confirmation_ok', 'created_at')
+    list_filter = ('status', AttendedFilter, 'is_member', 'event')
     search_fields = ('first_name', 'last_name', 'email', 'ticket_id', 'payment_reference', 'paystack_reference')
     readonly_fields = ('payment_reference', 'paystack_reference', 'paid_at', 'confirmed_at', 'ticket_id',
-                       'confirmation_sent_at', 'confirmation_error', 'created_at', 'registration_link')
+                       'confirmation_sent_at', 'confirmation_error', 'waitlisted_at', 'reminder_sent_at',
+                       'attended_at', 'attendance_method', 'attendance_marked_by', 'created_at',
+                       'registration_link')
     raw_id_fields = ('user',)
-    actions = ['confirm_manually', 'resend_confirmation', 'send_activity_invitation',
+    actions = ['mark_attended', 'unmark_attended', 'issue_certificates', 'export_registrants',
+               'cancel_registrations', 'confirm_manually', 'resend_confirmation', 'send_activity_invitation',
                'export_responses', 'reset_code_attempts']
+
+    @admin.display(boolean=True, description='Attended')
+    def attended_flag(self, obj):
+        return obj.attended if obj.is_confirmed else None
+
+    @admin.display(boolean=True, description='Certificate')
+    def has_certificate(self, obj):
+        return hasattr(obj, 'certificate')
+
+    @admin.action(description='Mark as attended')
+    def mark_attended(self, request, queryset):
+        marked = sum(
+            services.mark_attended(registration, by=request.user)
+            for registration in queryset.filter(status=EventRegistration.CONFIRMED)
+        )
+        skipped = queryset.count() - marked
+        self.message_user(
+            request, f'{marked} marked as attended'
+            + (f'; {skipped} skipped (not confirmed, or already marked)' if skipped else '') + '.',
+            messages.SUCCESS,
+        )
+
+    @admin.action(description='Mark as not attended')
+    def unmark_attended(self, request, queryset):
+        for registration in queryset.filter(attended_at__isnull=False):
+            services.unmark_attended(registration)
+        self.message_user(
+            request, 'Attendance cleared. Certificates already issued are unchanged — revoke them separately.',
+            messages.SUCCESS,
+        )
+
+    @admin.action(description='Issue certificates to the selected attendees (and email them)')
+    def issue_certificates(self, request, queryset):
+        issued = 0
+        for registration in queryset.select_related('event__setup'):
+            issued += bool(services.issue_certificate(registration, by=request.user))
+        skipped = queryset.count() - issued
+        self.message_user(
+            request, f'{issued} certificate(s) issued'
+            + (f'; {skipped} skipped (not marked as attended, or already have one)' if skipped else '') + '.',
+            messages.SUCCESS if issued else messages.WARNING,
+        )
+
+    @admin.action(description='Export registrants and attendance (CSV)')
+    def export_registrants(self, request, queryset):
+        return registrants_csv(queryset)
+
+    @admin.action(description='Cancel selected registrations (and offer their places to the waitlist)')
+    def cancel_registrations(self, request, queryset):
+        count = 0
+        for registration in queryset.exclude(status=EventRegistration.CANCELLED):
+            services.cancel(registration)
+            count += 1
+        self.message_user(request, f'{count} registration(s) cancelled.', messages.SUCCESS)
 
     @admin.display(boolean=True, description='Activity')
     def activity_done(self, obj):
@@ -190,14 +376,75 @@ class EventResponseAdmin(admin.ModelAdmin):
         return False
 
 
+class CertificateLogInline(admin.TabularInline):
+    model = CertificateLog
+    extra = 0
+    fields = ('at', 'action', 'reason', 'by')
+    readonly_fields = fields
+    can_delete = False
+    verbose_name_plural = 'History'
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
+class CertificateChangeForm(forms.ModelForm):
+    """Revoking, restoring and reissuing all need a reason, which goes in the history."""
+
+    reissue = forms.BooleanField(
+        required=False, label='Reissue',
+        help_text=(
+            "Reprint it from the registration as it is now (for example after correcting the name), "
+            "keep the same certificate ID, and email it to the attendee again."
+        ),
+    )
+    reason = forms.CharField(
+        required=False, max_length=300, widget=forms.TextInput(attrs={'size': 80}),
+        help_text='Required when revoking, restoring or reissuing. Recorded in the history below.',
+    )
+
+    class Meta:
+        model = EventCertificate
+        fields = ('is_revoked',)
+
+    def clean(self):
+        data = super().clean()
+        changing = 'is_revoked' in self.changed_data or data.get('reissue')
+        if changing and not (data.get('reason') or '').strip():
+            self.add_error('reason', 'Give a reason for this change.')
+        if data.get('reissue') and data.get('is_revoked'):
+            self.add_error('reissue', 'A reissued certificate is valid again — untick "Is revoked" to reissue.')
+        return data
+
+
 @admin.register(EventCertificate)
 class EventCertificateAdmin(admin.ModelAdmin):
+    form = CertificateChangeForm
     list_display = ('certificate_id', 'participant_name', 'event_title', 'issued_at',
-                    'download_count', 'is_revoked')
+                    'emailed', 'download_count', 'is_revoked')
     list_filter = ('is_revoked', 'registration__event')
     search_fields = ('certificate_id', 'participant_name', 'registration__email')
     readonly_fields = ('registration', 'certificate_id', 'participant_name', 'event_title',
-                       'certificate_title', 'cpd_hours', 'issued_at', 'download_count', 'last_downloaded_at')
+                       'certificate_title', 'cpd_hours', 'issued_at', 'emailed_at', 'email_error',
+                       'download_count', 'last_downloaded_at', 'revoked_reason', 'revoked_at')
+    fields = readonly_fields[:9] + ('is_revoked', 'revoked_reason', 'revoked_at', 'reissue', 'reason',
+                                    'download_count', 'last_downloaded_at')
+    inlines = [CertificateLogInline]
+
+    @admin.display(boolean=True, description='Emailed')
+    def emailed(self, obj):
+        return bool(obj.emailed_at)
 
     def has_add_permission(self, request):
         return False
+
+    def save_model(self, request, obj, form, change):
+        """Route every state change through the services, so each is logged with its reason."""
+        reason = form.cleaned_data.get('reason', '')
+        before = EventCertificate.objects.get(pk=obj.pk)
+        if form.cleaned_data.get('reissue'):
+            services.reissue_certificate(before, reason, by=request.user)
+        elif obj.is_revoked and not before.is_revoked:
+            services.revoke_certificate(before, reason, by=request.user)
+        elif not obj.is_revoked and before.is_revoked:
+            services.restore_certificate(before, reason, by=request.user)

@@ -1,0 +1,61 @@
+{% extends 'base.html' %}
+
+{% block title %}Check-in — {{ event.event_title }} - ELTAN{% endblock %}
+{% block extra_css %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+
+{% block content %}
+{% include 'events/_styles.html' %}
+<section class="page-header">
+    <div class="container">
+        <p class="subtitle">Door check-in</p>
+        <h1>{{ event.event_title }}</h1>
+        <p class="description">{{ attended_count }} of {{ confirmed_count }} confirmed registrant{{ confirmed_count|pluralize }} checked in</p>
+    </div>
+</section>
+
+<section class="content-container">
+    <div style="max-width:620px; margin:0 auto;" class="evt-stack">
+        {% if result %}
+        <div class="alert alert-{% if result.ok %}success{% else %}warning{% endif %}" role="status" aria-live="polite">{{ result.message }}</div>
+        {% endif %}
+
+        <div class="card-modern" style="border-top:4px solid #E67918;">
+            <div class="card-body">
+                <form method="post" novalidate>
+                    {% csrf_token %}
+                    <div class="evt-field">
+                        <label for="ticket-id">Ticket ID</label>
+                        <input id="ticket-id" name="ticket_id" type="text" autocomplete="off" autofocus required
+                               placeholder="EVT-2027-ABC234" style="text-transform:uppercase; font-family:'Courier New',monospace; letter-spacing:1px;">
+                        <span class="help">From the attendee's confirmation email or registration page.</span>
+                    </div>
+                    <button type="submit" class="btn-modern btn-primary-modern" style="width:100%; justify-content:center;">
+                        <span class="material-icons">how_to_reg</span> Check in
+                    </button>
+                </form>
+            </div>
+        </div>
+
+        {% if recent %}
+        <div class="card-modern">
+            <div class="card-body">
+                <p class="evt-label">Recently checked in</p>
+                <ul style="list-style:none; padding:0; margin:.4rem 0 0;">
+                    {% for registration in recent %}
+                    <li style="display:flex; justify-content:space-between; gap:1rem; padding:.45rem 0; border-bottom:1px solid #F2F2F2;">
+                        <span>{{ registration.full_name }}</span>
+                        <span style="color:#757575; font-size:.85rem;">{{ registration.attended_at|time:"g:i A" }}</span>
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
+        </div>
+        {% endif %}
+
+        <p style="text-align:center; font-size:.85rem;">
+            <a href="{% url 'admin:events_eventregistration_changelist' %}?event__id__exact={{ event.pk }}" style="color:#E67918;">All registrants</a>
+            — mark attendance individually or in bulk, and issue certificates.
+        </p>
+    </div>
+</section>
+{% endblock %}

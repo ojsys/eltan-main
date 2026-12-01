@@ -1,0 +1,74 @@
+{% extends 'base.html' %}
+
+{% block title %}Edit my profile | ELTAN{% endblock %}
+{% block extra_css %}<meta name="robots" content="noindex">{% include 'profiles/_styles.html' %}{% endblock %}
+
+{% block content %}
+<section class="page-header">
+    <div class="container">
+        <p class="subtitle">My profile</p>
+        <h1>Edit my profile</h1>
+        <p class="description">{{ completeness }}% complete{% if not profile.is_published %} · not published yet{% endif %}</p>
+    </div>
+</section>
+
+<section class="content-container">
+<form method="post" enctype="multipart/form-data" novalidate class="pr-wrap pr-stack" style="max-width:820px;">
+    {% csrf_token %}
+    {% if form.errors or qualifications.total_error_count or experiences.total_error_count %}
+    <div class="alert alert-danger">Please correct the highlighted fields below.</div>
+    {% endif %}
+
+    <div class="card-modern"><div class="card-body">
+        <h2 class="pr-section-title">The basics</h2>
+        <div class="pr-field">
+            <label for="{{ form.username.id_for_label }}">Profile address</label>
+            <div style="display:flex; align-items:center; gap:.3rem; flex-wrap:wrap;"><span style="color:#757575;">{{ request.get_host }}/members/</span>{{ form.username }}</div>
+            {{ form.username.errors }}
+        </div>
+        <div class="pr-row">
+            <div class="pr-field"><label for="{{ form.photo.id_for_label }}">Profile photo</label>{{ form.photo }}<span class="help">JPEG, PNG or WebP, up to 5 MB.</span>{{ form.photo.errors }}</div>
+            <div class="pr-field"><label for="{{ form.cover.id_for_label }}">Cover image</label>{{ form.cover }}<span class="help">A wide image works best.</span>{{ form.cover.errors }}</div>
+        </div>
+        <div class="pr-field"><label for="{{ form.headline.id_for_label }}">Headline</label>{{ form.headline }}<span class="help">{{ form.headline.help_text }}</span>{{ form.headline.errors }}</div>
+        <div class="pr-row">
+            <div class="pr-field"><label for="{{ form.institution.id_for_label }}">{{ form.institution.label }}</label>{{ form.institution }}{{ form.institution.errors }}</div>
+            <div class="pr-field"><label for="{{ form.state.id_for_label }}">State</label>{{ form.state }}{{ form.state.errors }}</div>
+        </div>
+        <div class="pr-field"><label for="{{ form.bio.id_for_label }}">About</label>{{ form.bio }}{{ form.bio.errors }}</div>
+        <div class="pr-field"><label>{{ form.teaching_levels.label }}</label>{{ form.teaching_levels }}{{ form.teaching_levels.errors }}</div>
+        <div class="pr-field"><label for="{{ form.specializations.id_for_label }}">Specializations</label>{{ form.specializations }}<span class="help">Separate with commas, e.g. Literature, Phonics, ESP, Assessment.</span>{{ form.specializations.errors }}</div>
+        <div class="pr-field"><label for="{{ form.phone.id_for_label }}">Phone</label>{{ form.phone }}<span class="help">{{ form.phone.help_text }}</span>{{ form.phone.errors }}</div>
+    </div></div>
+
+    <div class="card-modern"><div class="card-body">
+        <h2 class="pr-section-title">Experience</h2>
+        {% include 'profiles/_formset.html' with formset=experiences title='Experience' add_label='role' %}
+    </div></div>
+
+    <div class="card-modern"><div class="card-body">
+        <h2 class="pr-section-title">Qualifications</h2>
+        {% include 'profiles/_formset.html' with formset=qualifications title='Qualification' add_label='qualification' %}
+    </div></div>
+
+    <div class="card-modern"><div class="card-body">
+        <h2 class="pr-section-title">Who can see what</h2>
+        <p style="color:#616161; margin:0 0 1rem; font-size:.9rem;">
+            <strong>Public</strong>: anyone. <strong>Members only</strong>: signed-in ELTAN members with a current subscription.
+            <strong>Only me</strong>: nobody else. Your name, photo and headline are shown to everyone once you publish.
+            ELTAN certificates on your profile are added automatically.
+        </p>
+        <div class="pr-row">
+            {% for field in form.visibility_fields %}
+            <div class="pr-field"><label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}</div>
+            {% endfor %}
+        </div>
+    </div></div>
+
+    <div style="display:flex; gap:.6rem; flex-wrap:wrap;">
+        <button type="submit" class="btn-modern btn-primary-modern"><span class="material-icons">save</span> Save profile</button>
+        <a href="{{ profile.get_absolute_url }}" class="btn-modern btn-outline-modern">Cancel</a>
+    </div>
+</form>
+</section>
+{% endblock %}

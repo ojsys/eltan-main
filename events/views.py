@@ -1,6 +1,7 @@
 import logging
 
 from django.contrib import messages
+from django.contrib.auth.decorators import permission_required
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
@@ -25,6 +26,16 @@ def _setup(event):
         return None
 
 
+def _album_for(event):
+    """The event's published album, with a few photos for the page (GA-7)."""
+    from gallery.models import Album
+
+    album = Album.objects.filter(event=event, is_published=True, photos__isnull=False).distinct().first()
+    if album is None:
+        return None
+    return {'album': album, 'photos': list(album.photos.all()[:8]), 'count': album.photos.count()}
+
+
 def event_detail(request, pk):
     """An event's own page: what it is, and the way to register."""
     event = _event_or_404(pk)
@@ -44,6 +55,9 @@ def event_detail(request, pk):
     return render(request, 'events/event_detail.html', {
         'event': event,
         'setup': setup,
+        'speakers': event.speakers.all(),
+        'album': _album_for(event),
+        'members_only_blocked': bool(setup and setup.members_only and not is_member),
         'form': RegistrationForm(initial=initial),
         'resend_form': ResendLinkForm(),
         'my_registration': mine,
@@ -76,6 +90,9 @@ def register(request, pk):
     if registration.is_confirmed:
         messages.success(request, f'You are registered. Your ticket ID is {registration.ticket_id}.')
         return redirect(registration.get_absolute_url())
+    if registration.status == EventRegistration.WAITLISTED:
+        messages.info(request, 'The event is full, so you are on the waitlist. We will email you if a place opens.')
+        return redirect(registration.get_absolute_url())
     return _send_to_paystack(request, registration)
 
 
@@ -91,7 +108,8 @@ def _send_to_paystack(request, registration):
 def pay(request, token):
     """Retry an unpaid registration's payment."""
     registration = _registration_or_404(token)
-    if registration.is_confirmed:
+    if registration.status != EventRegistration.PENDING:
+        # Confirmed already, on the waitlist, or cancelled: nothing to pay for.
         return redirect(registration.get_absolute_url())
     return _send_to_paystack(request, registration)
 
@@ -188,7 +206,7 @@ def download_certificate(request, token):
         raise Http404('There is no certificate for this registration.')
 
     verify_url = request.build_absolute_uri(certificate.get_verify_url())
-    pdf = certificates.render(certificate, verify_url.split('://', 1)[-1])
+    pdf = certificates.render(certificate, verify_url)
     certificate.record_download()
     response = HttpResponse(pdf, content_type='application/pdf')
     response['Content-Disposition'] = f'attachment; filename="{certificates.filename(certificate)}"'
@@ -223,3 +241,47 @@ def resend_link(request, pk):
         'If that address is registered for this event, we have emailed it a link to your registration page.',
     )
     return redirect('events:detail', pk=pk)
+
+
+@require_POST
+def cancel_registration(request, token):
+    registration = _registration_or_404(token)
+    if not registration.can_cancel:
+        messages.error(
+            request,
+            'This registration cannot be cancelled here. Please contact ELTAN, '
+            'who can also arrange any refund.',
+        )
+    else:
+        services.cancel(registration)
+        messages.success(request, 'Your registration has been cancelled.')
+    return redirect(registration.get_absolute_url())
+
+
+def verify_lookup(request):
+    """The verification page's front door: type the id printed on a certificate."""
+    code = (request.GET.get('code') or '').strip()
+    if code:
+        return redirect('events:verify_certificate', certificate_id=code)
+    return render(request, 'events/verify.html', {'lookup': True})
+
+
+@permission_required('events.change_eventregistration', raise_exception=True)
+def check_in(request, pk):
+    """Staff at the door: check registrants in by the ticket ID they show."""
+    event = get_object_or_404(Events.objects.select_related('setup'), pk=pk)
+    result = None
+    if request.method == 'POST':
+        registration, message = services.check_in_by_ticket(
+            event, request.POST.get('ticket_id', ''), by=request.user,
+        )
+        result = {'registration': registration, 'message': message,
+                  'ok': bool(registration and registration.attended)}
+    confirmed = event.registrations.filter(status=EventRegistration.CONFIRMED)
+    return render(request, 'events/check_in.html', {
+        'event': event,
+        'result': result,
+        'confirmed_count': confirmed.count(),
+        'attended_count': confirmed.filter(attended_at__isnull=False).count(),
+        'recent': confirmed.filter(attended_at__isnull=False).order_by('-attended_at')[:10],
+    })

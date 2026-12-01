@@ -1,0 +1,51 @@
+{% extends 'base.html' %}
+
+{% block title %}Updates | ELTAN{% endblock %}
+{% block extra_css %}<meta name="robots" content="noindex">{% include 'profiles/_styles.html' %}{% endblock %}
+
+{% block content %}
+<section class="page-header">
+    <div class="container">
+        <p class="subtitle">Network</p>
+        <h1>Updates</h1>
+        <p class="description">Ideas, achievements and resources from you and your connections</p>
+    </div>
+</section>
+
+<section class="content-container">
+<div class="pr-wrap pr-stack" style="max-width:720px;">
+    {% if messages %}{% for message in messages %}
+        <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %}">{{ message }}</div>
+    {% endfor %}{% endif %}
+
+    {% if my_profile and my_profile.is_published and not my_profile.is_suspended %}
+    <form method="post" enctype="multipart/form-data" class="card-modern" novalidate><div class="card-body">
+        {% csrf_token %}
+        <div class="pr-field"><label for="{{ form.text.id_for_label }}">{{ form.text.label }}</label>{{ form.text }}{{ form.text.errors }}</div>
+        <div class="pr-row">
+            <div class="pr-field"><label for="{{ form.image.id_for_label }}">Image <span style="color:#888; font-weight:400;">(optional)</span></label>{{ form.image }}{{ form.image.errors }}</div>
+            <div class="pr-field"><label for="{{ form.link.id_for_label }}">Link <span style="color:#888; font-weight:400;">(optional)</span></label>{{ form.link }}{{ form.link.errors }}</div>
+        </div>
+        <button type="submit" class="btn-modern btn-primary-modern"><span class="material-icons">send</span> Post</button>
+    </div></form>
+    {% else %}
+    <div class="pr-banner warn"><span>Publish your profile to post updates.</span><a href="{% url 'profiles:me' %}" class="btn-modern btn-primary-modern">My profile</a></div>
+    {% endif %}
+
+    <div class="card-modern"><div class="card-body">
+        {% for update in page.object_list %}
+            {% include 'profiles/_update.html' %}
+        {% empty %}
+            <p style="margin:0; color:#757575;">{% if has_connections %}No updates yet.{% else %}Connect with colleagues to see their updates here. <a href="{% url 'profiles:directory' %}" style="color:#C5630C;">Find colleagues</a>{% endif %}</p>
+        {% endfor %}
+    </div></div>
+
+    {% if page.has_other_pages %}
+    <nav aria-label="Pages" style="display:flex; justify-content:center; gap:.5rem;">
+        {% if page.has_previous %}<a class="btn-modern btn-outline-modern" href="?page={{ page.previous_page_number }}">Newer</a>{% endif %}
+        {% if page.has_next %}<a class="btn-modern btn-outline-modern" href="?page={{ page.next_page_number }}">Older</a>{% endif %}
+    </nav>
+    {% endif %}
+</div>
+</section>
+{% endblock %}

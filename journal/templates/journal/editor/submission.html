@@ -22,7 +22,26 @@
             <div class="jeltan-muted" style="margin-top:.8rem;"><strong>Keywords:</strong> {{ submission.keywords }}</div>
         </div>
 
-        {% if needs_screening %}
+        {% if undelivered %}
+        <div class="jeltan-card" style="border-color:#fecaca; background:#fef2f2;" role="alert">
+            <h3 style="font-size:1rem; font-weight:700; color:#991b1b;">Emails the author did not receive</h3>
+            {% for failure in undelivered %}
+            <div style="display:flex; gap:.8rem; align-items:center; justify-content:space-between; padding:.6rem 0; border-top:1px solid #fecaca;">
+                <div style="font-size:.86rem;">
+                    <strong>{{ failure.get_kind_display }}</strong>
+                    <span class="jeltan-muted">· {{ failure.created_at|date:"j M Y, H:i" }}{% if failure.attempts > 1 %} · {{ failure.attempts }} attempts{% endif %}</span>
+                    {% if failure.error %}<div class="jeltan-muted" style="font-size:.8rem;">{{ failure.error|truncatechars:160 }}</div>{% endif %}
+                </div>
+                <form method="post" action="{% url 'journal:resend_email' failure.pk %}">
+                    {% csrf_token %}
+                    <button type="submit" class="jeltan-btn-ghost jeltan-btn-sm">Resend</button>
+                </form>
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if may_screen %}
         <div class="jeltan-card" style="border-color:#fcd9a8; background:#fffdf7;">
             <h3 style="font-size:1rem; font-weight:700; color:#92400e;">Awaiting administrative screening</h3>
             <p class="jeltan-muted">
@@ -180,6 +199,7 @@
 
         <div class="jeltan-card">
             <h3 style="font-size:1rem; font-weight:700;">Handling editor</h3>
+            {% if is_journal_chief %}
             <form method="post" action="{% url 'journal:assign_editor' submission.pk %}">
                 {% csrf_token %}
                 <select name="editor" class="form-control" style="margin-bottom:.6rem;">
@@ -192,6 +212,12 @@
                 </select>
                 <button type="submit" class="jeltan-btn-ghost" style="width:100%;">Assign</button>
             </form>
+            {% else %}
+            <p class="jeltan-muted" style="margin:0;">
+                {% if submission.handling_editor %}{{ submission.handling_editor.get_full_name|default:submission.handling_editor.email }}{% else %}Unassigned{% endif %}
+                <span style="display:block; font-size:.8rem; margin-top:.3rem;">The Editor-in-Chief or Managing Editor assigns editors.</span>
+            </p>
+            {% endif %}
         </div>
 
         <div class="jeltan-card">
@@ -232,7 +258,7 @@
                 {{ submission.get_apc_status_display }}
                 {% if submission.apc_amount %} — {{ journal.apc_currency }} {{ submission.apc_amount|floatformat:2 }}{% endif %}
             </p>
-            {% if submission.apc_is_due %}
+            {% if submission.apc_is_due and is_journal_chief %}
             <form method="post" action="{% url 'journal:waive_apc' submission.pk %}"
                   onsubmit="return confirm('Waive the charge for this paper?');">
                 {% csrf_token %}
@@ -242,7 +268,7 @@
         </div>
         {% endif %}
 
-        {% if can_publish %}
+        {% if show_production or can_publish %}
         <div class="jeltan-card">
             <h3 style="font-size:1rem; font-weight:700;">Production</h3>
 
@@ -273,6 +299,7 @@
             </div>
             {% endif %}
 
+            {% if can_publish %}
             {% if submission.status != 'proof_approved' and not article %}
             <div class="jeltan-alert jeltan-alert-warn" style="font-size:.82rem;">
                 The author has not approved a proof yet. You can still publish, but the proof is their only
@@ -283,6 +310,15 @@
             <a href="{% url 'journal:publish' submission.pk %}" class="jeltan-btn" style="width:100%; text-align:center;">
                 {% if article %}Edit the published article{% else %}Publish this article{% endif %}
             </a>
+            {% elif submission.status == 'accepted' %}
+            <p class="jeltan-muted" style="font-size:.82rem; margin:0;">
+                Production opens once the article processing charge is paid or waived.
+            </p>
+            {% else %}
+            <p class="jeltan-muted" style="font-size:.82rem; margin:0;">
+                The Editor-in-Chief or Managing Editor publishes the article.
+            </p>
+            {% endif %}
         </div>
         {% endif %}
 

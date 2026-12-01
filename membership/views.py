@@ -7,6 +7,7 @@ from django.template.loader import get_template, render_to_string
 from weasyprint import HTML
 from xhtml2pdf import pisa
 from django.db import models
+from django.db.models import Q
 from django.conf import settings
 from django.contrib import messages
 from django.views.decorators.csrf import csrf_exempt
@@ -1477,6 +1478,12 @@ def paystack_webhook(request):
                     event_services.apply_paystack_charge(data)
                     return HttpResponse(status=200)
 
+                # JELTAN article processing charges, likewise: recorded here
+                # even when the author never returns from Paystack.
+                from journal import payments as journal_payments
+                if journal_payments.handle_webhook(event):
+                    return HttpResponse(status=200)
+
                 # The transaction reference we send to Paystack IS the registration's
                 # payment_reference. This used to read metadata['internal_ref'], a key
                 # nothing ever sets, so every webhook raised KeyError and no ticket was
@@ -2425,6 +2432,39 @@ def verify_certificate(request, subscription_id):
 
 
 # Event View
+def _event_filters(request):
+    """The events page's filters: type, online/in person, and month (EV-3).
+
+    Returns (context for the filter bar, a function applying them to a queryset).
+    """
+    from events.models import EventSetup, EventType
+
+    chosen_type = request.GET.get('type', '')
+    chosen_mode = request.GET.get('mode', '')
+    chosen_month = request.GET.get('month', '')     # YYYY-MM, from <input type="month">
+
+    def apply(queryset):
+        if chosen_type:
+            queryset = queryset.filter(setup__event_type__slug=chosen_type)
+        if chosen_mode == EventSetup.ONLINE:
+            queryset = queryset.filter(setup__mode__in=[EventSetup.ONLINE, EventSetup.HYBRID])
+        elif chosen_mode == EventSetup.IN_PERSON:
+            queryset = queryset.filter(setup__mode__in=[EventSetup.IN_PERSON, EventSetup.HYBRID])
+        if chosen_month:
+            try:
+                year, month = (int(part) for part in chosen_month.split('-', 1))
+                queryset = queryset.filter(event_date__year=year, event_date__month=month)
+            except ValueError:
+                pass
+        return queryset
+
+    return {
+        'types': EventType.objects.all(),
+        'type': chosen_type, 'mode': chosen_mode, 'month': chosen_month,
+        'active': bool(chosen_type or chosen_mode or chosen_month),
+    }, apply
+
+
 def events(request):
     today = timezone.now().date()
 
@@ -2464,15 +2504,13 @@ def events(request):
             is_active=True
         ).order_by('-start_date')[:10]
 
-    upcoming_events = Events.objects.filter(
-        event_date__gte=today,
-        is_published=True
-    ).order_by('event_date')
-
-    past_events = Events.objects.filter(
-        event_date__lt=today,
-        is_published=True
-    ).order_by('-event_date')[:10]
+    filters, filtered = _event_filters(request)
+    published = Events.objects.filter(is_published=True).select_related('setup__event_type')
+    published = filtered(published)
+    # Still running counts as upcoming: a three-day training is not "past" on day two.
+    running = Q(event_date__gte=today) | Q(event_end_date__gte=today)
+    upcoming_events = published.filter(running).order_by('event_date')
+    past_events = published.exclude(running).order_by('-event_date')[:24]
 
     context = {
         'title': 'ELTAN - Events',
@@ -2481,6 +2519,7 @@ def events(request):
         'past_conferences': past_conferences,
         'upcoming_events': upcoming_events,
         'past_events': past_events,
+        'filters': filters,
         'has_upcoming': conferences,
         'has_past': past_conferences.exists() if hasattr(past_conferences, 'exists') else bool(past_conferences)
     }

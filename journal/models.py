@@ -32,7 +32,7 @@ from datetime import timedelta
 
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import IntegrityError, models, transaction
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.text import slugify
@@ -194,14 +194,14 @@ class JournalRole(models.Model):
 
     @staticmethod
     def is_site_admin(user):
-        """Site administrators, who reach the journal through the Django admin.
+        """Superusers, who hold the journal's records whatever their roles.
 
-        They hold the journal's records whether or not anyone remembered to give
-        them a JournalRole row, so they get in on the strength of that alone.
+        Only superusers: ``is_staff`` is handed out for unrelated website work
+        (event managers, content editors), and it must not quietly make someone
+        an editor-in-chief who can read confidential reviews and publish.
+        Everyone else needs an active JournalRole.
         """
-        return bool(
-            user and user.is_authenticated and (user.is_superuser or user.is_staff)
-        )
+        return bool(user and user.is_authenticated and user.is_superuser)
 
     @staticmethod
     def is_editor(user):
@@ -377,7 +377,12 @@ class Submission(models.Model):
 
     # The account that submitted. Co-authors, including the corresponding author
     # when it is not the submitter, are SubmissionAuthor rows.
-    submitter = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name='journal_submissions')
+    # SET_NULL, not CASCADE: deleting a member's account must not delete the
+    # journal's record of their manuscripts, reviews and decisions. The authors
+    # listed on the manuscript keep the paper's correspondence going.
+    submitter = models.ForeignKey(
+        CustomUser, on_delete=models.SET_NULL, null=True, blank=True, related_name='journal_submissions',
+    )
 
     cover_letter = models.TextField(blank=True)
 
@@ -425,12 +430,24 @@ class Submission(models.Model):
         return f"{self.manuscript_id} — {self.title[:60]}"
 
     def save(self, *args, **kwargs):
-        if not self.manuscript_id:
-            self.manuscript_id = self._next_manuscript_id()
-        super().save(*args, **kwargs)
+        if self.manuscript_id:
+            return super().save(*args, **kwargs)
+
+        # Two submissions in the same instant can both read the same "last id"
+        # (JL-T13). The unique constraint catches the second one; it then takes
+        # the next number instead of showing the author an error page.
+        for attempt in range(10):
+            self.manuscript_id = self._next_manuscript_id(skip=attempt)
+            try:
+                with transaction.atomic():
+                    return super().save(*args, **kwargs)
+            except IntegrityError:
+                if not Submission.objects.filter(manuscript_id=self.manuscript_id).exists():
+                    raise
+        raise IntegrityError('Could not allocate a manuscript ID after 10 attempts.')
 
     @staticmethod
-    def _next_manuscript_id():
+    def _next_manuscript_id(skip=0):
         """A human-quotable id: JELTAN-2026-0007.
 
         Sequential within the year, derived from the highest existing id rather
@@ -450,7 +467,7 @@ class Submission(models.Model):
                 next_number = int(last.rsplit('-', 1)[1]) + 1
             except (IndexError, ValueError):
                 next_number = Submission.objects.filter(manuscript_id__startswith=prefix).count() + 1
-        return f'{prefix}{next_number:04d}'
+        return f'{prefix}{next_number + skip:04d}'
 
     def get_absolute_url(self):
         return reverse('journal:submission_detail', args=[self.pk])
@@ -472,7 +489,10 @@ class Submission(models.Model):
         author = self.corresponding_author
         if author and author.email:
             return author.email
-        return self.submitter.email
+        if self.submitter_id:
+            return self.submitter.email
+        first = self.authors.exclude(email='').first()
+        return first.email if first else ''
 
     # --- Files ---------------------------------------------------------
 
@@ -565,6 +585,24 @@ class Submission(models.Model):
             self.apc_amount = settings_row.apc_amount
         self.save(update_fields=['apc_status', 'apc_amount', 'status', 'updated_at'])
 
+    APC_REFERENCE_PREFIX = 'JELTAN-APC-'
+
+    def new_apc_reference(self):
+        return f'{self.APC_REFERENCE_PREFIX}{self.pk}-{timezone.now().strftime("%Y%m%d%H%M%S")}'
+
+    @classmethod
+    def for_apc_reference(cls, reference):
+        """The manuscript a Paystack reference was issued for, from any attempt.
+
+        Every attempt gets a new reference and only the latest is stored, so the
+        paper is found from the id inside the reference rather than by matching
+        the stored one: paying on an earlier attempt still counts.
+        """
+        if not reference or not reference.startswith(cls.APC_REFERENCE_PREFIX):
+            return None
+        pk = reference[len(cls.APC_REFERENCE_PREFIX):].split('-', 1)[0]
+        return cls.objects.filter(pk=pk).first() if pk.isdigit() else None
+
     def mark_apc_paid(self, reference=''):
         self.apc_status = self.APC_PAID
         self.apc_reference = reference or self.apc_reference
@@ -574,6 +612,46 @@ class Submission(models.Model):
         self.save(update_fields=[
             'apc_status', 'apc_reference', 'apc_paid_at', 'status', 'updated_at',
         ])
+
+    def has_conflict(self, user):
+        """Whether this person is an author of the manuscript.
+
+        An editor who wrote the paper must not handle it: the editor's page
+        names the reviewers and shows their confidential comments, and the
+        decision would be the author's own.
+        """
+        if not user or not user.is_authenticated:
+            return False
+        if self.submitter_id == user.pk:
+            return True
+        return bool(user.email) and self.authors.filter(email__iexact=user.email).exists()
+
+    def shared_reviews(self):
+        """The reports the author may read: those released with a decision.
+
+        Only judgement decisions release reviews, and only the reports that were
+        in when the decision was made. Sending a paper out for review is not a
+        decision the author hears about, so it can never release a report, and a
+        report that arrives after a decision waits for the next one.
+        """
+        shared = []
+        seen = set()
+        decisions = self.decisions.filter(share_reviews_with_author=True).exclude(
+            decision__in=EditorialDecision.INTERNAL_DECISIONS,
+        ).order_by('decided_at')
+        for decision in decisions:
+            reports = self.review_assignments.filter(
+                round=decision.round,
+                status=ReviewAssignment.SUBMITTED,
+            ).filter(
+                # Reports entered by hand in the admin may have no timestamp.
+                models.Q(completed_at__lte=decision.decided_at) | models.Q(completed_at__isnull=True),
+            ).order_by('completed_at', 'pk')
+            for report in reports:
+                if report.pk not in seen:
+                    seen.add(report.pk)
+                    shared.append(report)
+        return shared
 
     def log(self, event, actor=None, note='', is_public=True):
         """Append to the manuscript's history.
@@ -964,6 +1042,10 @@ class EditorialDecision(models.Model):
         MINOR_REVISION, MAJOR_REVISION, ACCEPT_WITH_CHANGES, RETURN_TO_AUTHOR,
     ]
 
+    # Internal moves: the paper changes desk, the author is not written to, and
+    # no reviewer's report is released to them.
+    INTERNAL_DECISIONS = [SEND_FOR_REVIEW, ANOTHER_ROUND]
+
     # Available at every open stage: a paper can always be returned, rejected
     # outright or withdrawn, whatever point it has reached.
     ALWAYS_AVAILABLE = [RETURN_TO_AUTHOR, DESK_REJECT, WITHDRAW]
@@ -1048,6 +1130,50 @@ class EditorialDecision(models.Model):
     @property
     def needs_author_action(self):
         return self.decision in self.AUTHOR_ACTION_DECISIONS
+
+
+class UndeliveredEmail(models.Model):
+    """An email to the author that failed, kept until it is resent (JL-T9).
+
+    A decision letter that never arrived looks, from the author's side, like a
+    journal that never decided. Each failure stays on the manuscript page with
+    a Resend button until a later attempt gets through.
+    """
+
+    SUBMISSION_RECEIVED = 'submission_received'
+    SCREENING_PASSED = 'screening_passed'
+    RETURNED = 'returned'
+    DECISION = 'decision'
+    ACCEPTANCE = 'acceptance'
+    APC_RECEIPT = 'apc_receipt'
+    PROOF = 'proof'
+    PUBLISHED = 'published'
+
+    KIND_CHOICES = [
+        (SUBMISSION_RECEIVED, 'Submission received'),
+        (SCREENING_PASSED, 'Passed screening'),
+        (RETURNED, 'Returned for correction'),
+        (DECISION, 'Decision letter'),
+        (ACCEPTANCE, 'Acceptance and APC invoice'),
+        (APC_RECEIPT, 'APC receipt'),
+        (PROOF, 'Proof for approval'),
+        (PUBLISHED, 'Article published'),
+    ]
+
+    submission = models.ForeignKey(Submission, on_delete=models.CASCADE, related_name='undelivered_emails')
+    kind = models.CharField(max_length=30, choices=KIND_CHOICES)
+    # The decision, screening report or proof the email is about, where there is one.
+    object_id = models.PositiveIntegerField(null=True, blank=True)
+    error = models.TextField(blank=True)
+    attempts = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.submission.manuscript_id} — {self.get_kind_display()}'
 
 
 class SubmissionEvent(models.Model):

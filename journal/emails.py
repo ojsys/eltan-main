@@ -15,13 +15,14 @@ journal wrote it.
 import logging
 
 from django.conf import settings
+from django.db.models import Q
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
 
 from membership.email_utils import build_html_email, send_now
 
-from .models import JournalRole, JournalSettings, ReviewAssignment, Submission
+from .models import JournalRole, JournalSettings, ReviewAssignment, Submission, UndeliveredEmail
 
 logger = logging.getLogger(__name__)
 
@@ -487,3 +488,64 @@ def send_editors_revision_received(submission, request=None):
         action_url=_absolute(request, reverse('journal:editor_submission', args=[submission.pk])),
         action_label='Review the revision',
     )
+
+
+# --- Delivery to authors, with a record of what did not arrive (JL-T9) -------
+
+def _author_email(submission, kind, object_id, request):
+    U = UndeliveredEmail
+    if kind == U.SUBMISSION_RECEIVED:
+        return send_submission_received(submission, request)
+    if kind == U.SCREENING_PASSED:
+        return send_screening_passed(submission, request)
+    if kind == U.RETURNED:
+        return send_returned_to_author(submission, submission.screening_reports.get(pk=object_id), request)
+    if kind == U.DECISION:
+        decision = submission.decisions.get(pk=object_id)
+        reviews = list(submission.review_assignments.filter(
+            round=decision.round, status=ReviewAssignment.SUBMITTED,
+        ).filter(Q(completed_at__lte=decision.decided_at) | Q(completed_at__isnull=True)))
+        return send_decision(submission, decision, reviews, request)
+    if kind == U.ACCEPTANCE:
+        return send_acceptance_with_apc(submission, request)
+    if kind == U.APC_RECEIPT:
+        return send_apc_receipt(submission, request)
+    if kind == U.PROOF:
+        return send_proof_to_author(submission.proofs.get(pk=object_id), request)
+    if kind == U.PUBLISHED:
+        return send_published(submission.article, request)
+    raise ValueError(f'Unknown email kind: {kind}')
+
+
+def deliver(submission, kind, object_id=None, request=None):
+    """Send an email to the author and keep a record if it fails.
+
+    Returns ``(ok, error)`` like every sender here. A failure is stored on the
+    manuscript (one row per email, however many attempts) and noted in its
+    internal history; a later success marks it delivered.
+    """
+    try:
+        ok, error = _author_email(submission, kind, object_id, request)
+    except Exception as exc:  # a template or data error must not hide the failure
+        logger.exception('JELTAN email %s for %s raised', kind, submission.manuscript_id)
+        ok, error = False, str(exc) or exc.__class__.__name__
+
+    pending = UndeliveredEmail.objects.filter(
+        submission=submission, kind=kind, object_id=object_id, delivered_at__isnull=True,
+    ).first()
+    if ok:
+        if pending:
+            pending.delivered_at = timezone.now()
+            pending.save(update_fields=['delivered_at'])
+        return ok, error
+
+    if pending:
+        pending.attempts += 1
+        pending.error = error or ''
+        pending.save(update_fields=['attempts', 'error'])
+    else:
+        pending = UndeliveredEmail.objects.create(
+            submission=submission, kind=kind, object_id=object_id, error=error or '',
+        )
+    submission.log(f'Email not delivered: {pending.get_kind_display()}', note=error or '', is_public=False)
+    return ok, error

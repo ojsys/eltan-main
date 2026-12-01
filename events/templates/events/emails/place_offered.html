@@ -1,0 +1,8 @@
+{% extends 'events/emails/base.html' %}
+{% block subject %}A place has opened{% endblock %}
+{% block heading %}A place has opened for you{% endblock %}
+{% block body %}
+<p style="margin:0 0 16px;">A place has opened at <strong>{{ event.event_title }}</strong>.</p>
+<p style="margin:0 0 16px;">Pay <strong>₦{{ registration.amount|floatformat:"-2" }}</strong> on your registration page to confirm it. Places go to whoever pays first, so please do it soon.</p>
+{% endblock %}
+{% block button %}Pay and confirm my place{% endblock %}

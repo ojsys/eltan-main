@@ -26,6 +26,7 @@ from .models import (
     SubmissionAuthor,
     SubmissionEvent,
     SubmissionFile,
+    UndeliveredEmail,
 )
 
 
@@ -391,3 +392,13 @@ class ArticleAdmin(admin.ModelAdmin):
         queryset.update(typeset_mode=Article.TYPESET_ORIGINAL)
         self._run_typeset(request, queryset, "Keep the author's pages")
     keep_original_pages.short_description = "Keep the author's own pages, then re-typeset"
+
+
+@admin.register(UndeliveredEmail)
+class UndeliveredEmailAdmin(admin.ModelAdmin):
+    """Author emails that failed (JL-T9). Resend them from the manuscript page."""
+
+    list_display = ('submission', 'kind', 'attempts', 'created_at', 'delivered_at')
+    list_filter = ('kind', ('delivered_at', admin.EmptyFieldListFilter))
+    search_fields = ('submission__manuscript_id', 'submission__title')
+    readonly_fields = ('submission', 'kind', 'object_id', 'error', 'attempts', 'created_at', 'delivered_at')

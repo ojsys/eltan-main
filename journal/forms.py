@@ -414,7 +414,8 @@ class ReviewerInviteForm(BootstrapFormMixin, forms.ModelForm):
 
         # An author must never review their own paper.
         author_emails = {a.email.lower() for a in self.submission.authors.all() if a.email}
-        author_emails.add(self.submission.submitter.email.lower())
+        if self.submission.submitter_id:
+            author_emails.add(self.submission.submitter.email.lower())
         if email in author_emails:
             raise forms.ValidationError(
                 'That address belongs to an author of this manuscript — they cannot review it.'
@@ -504,6 +505,12 @@ class DecisionForm(BootstrapFormMixin, forms.ModelForm):
             'decision': 'Decision',
             'letter_to_author': 'Decision letter to the author',
             'share_reviews_with_author': "Include the reviewers' comments to the author",
+        }
+        help_texts = {
+            'share_reviews_with_author': (
+                'Only with a decision the author receives. Sending a paper for review never '
+                "releases reports, and a report that arrives later waits for the next decision."
+            ),
         }
 
     def __init__(self, *args, submission=None, **kwargs):

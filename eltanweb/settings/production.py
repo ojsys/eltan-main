@@ -46,12 +46,24 @@ SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 SECURE_HSTS_PRELOAD = True
 
 # Logging configuration for production
+#
+# Every app's warnings and errors go to the log files, not only Django's own:
+# the journal, events and payments log their failures ("JELTAN email failed",
+# a webhook that could not be matched) under their module names, and those
+# used to reach no file at all. Crashes (500s) are also emailed to ADMINS.
+from email.utils import getaddresses
+
+# ADMINS="Developer <dev@example.com>, Office <office@example.com>" in the
+# environment. Empty means no crash emails, as before.
+ADMINS = getaddresses([config('ADMINS', default='')])
+ADMINS = [(name, address) for name, address in ADMINS if address]
+
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
     'formatters': {
         'verbose': {
-            'format': '{levelname} {asctime} {module} {process:d} {thread:d} {message}',
+            'format': '{levelname} {asctime} {name} {process:d} {thread:d} {message}',
             'style': '{',
         },
     },
@@ -70,6 +82,16 @@ LOGGING = {
             'formatter': 'verbose',
             'encoding': 'utf-8',
         },
+        'mail_admins': {
+            'level': 'ERROR',
+            'class': 'django.utils.log.AdminEmailHandler',
+            'include_html': False,
+        },
+    },
+    # Everything not configured below: the site's own apps.
+    'root': {
+        'handlers': ['file', 'error_file'],
+        'level': 'WARNING',
     },
     'loggers': {
         'django': {
@@ -78,12 +100,12 @@ LOGGING = {
             'propagate': False,
         },
         'django.request': {
-            'handlers': ['error_file'],
+            'handlers': ['error_file', 'mail_admins'],
             'level': 'ERROR',
             'propagate': False,
         },
         'django.security': {
-            'handlers': ['error_file'],
+            'handlers': ['error_file', 'mail_admins'],
             'level': 'ERROR',
             'propagate': False,
         },
