@@ -103,11 +103,10 @@ class RecordTests(PortfolioTestCase):
     def test_the_overview_shows_both_kinds(self):
         self.earn_event_certificate()
         self.add_achievement()
-        page = self.client.get(reverse('portfolio:overview'))
-        self.assertContains(page, 'Verified by ELTAN')
-        self.assertContains(page, 'Self-reported')
-        self.assertEqual(page.context['summary'].total_hours, Decimal('8'))
-        self.assertEqual(page.context['summary'].verified_hours, Decimal('2'))
+        props = self.client.get(reverse('portfolio:overview')).inertia['props']
+        self.assertEqual({entry['verified'] for entry in props['entries']}, {True, False})
+        self.assertEqual(props['summary']['totalHours'], 8)
+        self.assertEqual(props['summary']['verifiedHours'], 2)
 
 
 class SummaryTests(PortfolioTestCase):
@@ -118,7 +117,7 @@ class SummaryTests(PortfolioTestCase):
         page = self.client.get(reverse('portfolio:overview'), {
             'period': 'custom', 'from': (today - timedelta(days=30)).isoformat(), 'to': today.isoformat(),
         })
-        titles = [entry.title for entry in page.context['entries']]
+        titles = [entry['title'] for entry in page.inertia['props']['entries']]
         self.assertIn('Recent course', titles)
         self.assertNotIn('Old course', titles)
 
@@ -127,7 +126,7 @@ class SummaryTests(PortfolioTestCase):
         _, start, end = sources.eltan_year_bounds()
         self.add_achievement(completed_on=start, cpd_hours=Decimal('6'))
         page = self.client.get(reverse('portfolio:overview'))
-        self.assertEqual(page.context['summary'].goal_percent, 25)
+        self.assertEqual(page.inertia['props']['summary']['goalPercent'], 25)
 
     def test_the_report_is_a_pdf_listing_the_period(self):
         self.earn_event_certificate()
@@ -198,9 +197,11 @@ class SharingTests(PortfolioTestCase):
 
         self.client.logout()
         page = self.client.get(profile.get_share_url())
-        self.assertContains(page, 'Shown course')
-        self.assertNotContains(page, 'Private course')
-        self.assertNotContains(page, 'Evidence')
+        self.assertContains(page, 'noindex')
+        entries = page.inertia['props']['entries']
+        self.assertEqual([entry['title'] for entry in entries], ['Shown course'])
+        # Nothing that leads to the member's files or edit pages.
+        self.assertEqual({(entry['evidenceUrl'], entry['editUrl']) for entry in entries}, {(None, None)})
 
     def test_turning_sharing_off_closes_the_link(self):
         self.client.post(reverse('portfolio:sharing'), {'action': 'enable'})
@@ -231,7 +232,7 @@ class PremiumTests(PortfolioTestCase):
 
         page = self.client.get(reverse('portfolio:overview'))
         self.assertEqual(page.status_code, 200)
-        self.assertContains(page, 'Portfolio Premium')
+        self.assertFalse(page.inertia['props']['premium'])
         self.assertRedirects(self.client.get(reverse('portfolio:report')), reverse('portfolio:overview'))
         self.client.post(reverse('portfolio:sharing'), {'action': 'enable'})
         self.assertFalse(PortfolioProfile.objects.get(user=self.member).share_enabled)
@@ -263,3 +264,18 @@ class DashboardLinkTests(PortfolioTestCase):
     def test_the_dashboard_links_to_the_portfolio(self):
         page = self.client.get(reverse('dash'))
         self.assertEqual(page.inertia['props']['links']['portfolio'], reverse('portfolio:overview'))
+
+
+class FormPageTests(PortfolioTestCase):
+    def test_add_errors_come_back_as_props(self):
+        response = self.client.post(reverse('portfolio:add'), {'title': ''}, HTTP_X_INERTIA='true')
+        errors = response.json()['props']['errors']
+        self.assertIn('title', errors)
+        self.assertIn('completed_on', errors)
+
+    def test_edit_page_is_prefilled_and_offers_removal(self):
+        achievement = self.add_achievement(title='Phonics course', cpd_hours=Decimal('3'))
+        props = self.client.get(reverse('portfolio:edit', args=[achievement.pk])).inertia['props']
+        self.assertEqual(props['values']['title'], 'Phonics course')
+        self.assertEqual(props['values']['cpd_hours'], '3.0')
+        self.assertEqual(props['editing']['deleteUrl'], reverse('portfolio:delete', args=[achievement.pk]))

@@ -504,11 +504,8 @@ def subscription(request):
         eltan_year = form.cleaned_data.get('eltan_year')
         qualification_certificate = form.cleaned_data.get('qualification_certificate')
 
-        # Determine payment amount based on membership type
-        if 'New Membership' in membership_type:
-            payment_amount = 5500
-        else:  # Renew Membership
-            payment_amount = 3000
+        # The amount follows the membership type.
+        payment_amount = MEMBERSHIP_FEES['New Membership'] if 'New Membership' in membership_type else MEMBERSHIP_FEES['Renew Membership']
 
         if payment_method == 'paystack':
             # Store subscription data in session for Paystack payment
@@ -539,11 +536,54 @@ def subscription(request):
                 send_subscription_receipt(subscription)
                 return redirect('subscription_pending')
 
-    context = {
-        'subscription': subscription,
-        'form': form,
-    }
-    return render(request, 'membership/subscription.html', context)
+    return _subscribe_page(request, form)
+
+
+# What each membership costs, in naira. The amount charged is worked out on the
+# server from the type chosen; the page only displays it.
+MEMBERSHIP_FEES = {'New Membership': 5500, 'Renew Membership': 3000}
+
+# The account for bank-transfer payments, shown on the subscribe page.
+ELTAN_BANK_ACCOUNT = {'bank': 'FCMB', 'number': '2002674132', 'name': 'ELTAN'}
+
+
+def _subscribe_page(request, form, completing=None):
+    """The subscribe page (React: Member/Subscribe).
+
+    Its forms are ordinary HTML posts, not Inertia visits: the Paystack step
+    ends in a redirect to paystack.com, which an XHR cannot follow.
+    """
+    from frontend.inertia import form_errors, render_page
+
+    def choices(field):
+        return [{'value': value, 'label': label} for value, label in form.fields[field].choices
+                if value and str(value).lower() != 'select']
+
+    if completing:
+        values = {
+            'membership_type': completing.membership_type if completing.membership_type in MEMBERSHIP_FEES else 'Renew Membership',
+            'state_chapter': completing.state_chapter or '',
+            'eltan_year': completing.eltan_year,
+        }
+    elif form.is_bound:
+        values = {key: request.POST.get(key, '') for key in ('membership_type', 'state_chapter', 'eltan_year')}
+    else:
+        values = {'membership_type': '', 'state_chapter': '', 'eltan_year': form.fields['eltan_year'].initial or ''}
+
+    return render_page(request, 'Member/Subscribe', {
+        'errors': form_errors(form),
+        'values': values,
+        'method': request.POST.get('payment_method', '') if form.is_bound else '',
+        'types': [{'value': value, 'label': value, 'fee': MEMBERSHIP_FEES.get(value)} for value, _ in form.fields['membership_type'].choices if value in MEMBERSHIP_FEES],
+        'states': choices('state_chapter'),
+        'years': [{'value': value, 'label': label} for value, label in form.fields['eltan_year'].choices if value],
+        'bank': ELTAN_BANK_ACCOUNT,
+        'completing': {'id': completing.pk, 'year': completing.eltan_year} if completing else None,
+        'urls': {
+            'manual': reverse('complete_subscription_payment', args=[completing.pk]) if completing else reverse('subscribe'),
+            'paystack': reverse('initiate_subscription_payment'),
+        },
+    }, title='Complete your payment' if completing else 'Membership')
 
 def create_subscription(user, payment_proof, payment_amount, state_chapter, qualification_certificate=None, payment_method='manual', membership_type='', eltan_year=''):
     # The ELTAN year the member picked has to be carried through — previously it
@@ -805,56 +845,51 @@ def calculate_end_date(eltan_year):
 
 @login_required
 def complete_subscription_payment(request, subscription_id):
+    """Pay for a subscription that is still pending (e.g. a past ELTAN year).
+
+    Bank transfer is handled here and updates *this* subscription; the old page
+    posted to the subscribe view instead, which could create a second record.
+    Paystack goes through initiate_subscription_payment, which already updates
+    the pending subscription for the same year.
     """
-    View to handle completing payment for a pending subscription
-    """
-    try:
-        subscription = Subscription.objects.get(id=subscription_id, user=request.user)
-        
-        # Pre-fill the form with subscription data
-        initial_data = {
-            'state_chapter': subscription.state_chapter,
-        }
-        
-        form = SubscriptionForm(request.POST or None, request.FILES or None, initial=initial_data)
-        
-        if request.method == 'POST':
-            if form.is_valid():
-                payment_amount = form.cleaned_data.get('payment_amount')
-                payment_proof = form.cleaned_data.get('payment_proof')
-                state_chapter = form.cleaned_data.get('state_chapter')
-                
-                # Update the existing subscription
-                subscription.payment_proof = payment_proof
-                subscription.payment_amount = payment_amount
-                subscription.state_chapter = state_chapter
-                subscription.payment_status = 'pending'  # Reset to pending for admin review
-                subscription.save()
-                
-                return redirect('subscription_pending')
-        
-        context = {
-            'form': form,
-            'subscription': subscription,
-            'is_completing_payment': True  # Flag to customize the template
-        }
-        
-        return render(request, 'membership/subscription.html', context)
-        
-    except Subscription.DoesNotExist:
+    subscription = Subscription.objects.filter(id=subscription_id, user=request.user).first()
+    if subscription is None:
         messages.error(request, "Subscription not found or you don't have permission to access it.")
-        return redirect('list_certificates')    
+        return redirect('list_certificates')
+    if subscription.payment_status == 'paid':
+        messages.info(request, f"ELTAN year {subscription.eltan_year} is already paid for.")
+        return redirect('list_certificates')
+
+    form = SubscriptionForm(request.POST or None, request.FILES or None)
+    if request.method == 'POST' and form.is_valid():
+        membership_type = form.cleaned_data.get('membership_type')
+        subscription.membership_type = membership_type
+        subscription.payment_proof = form.cleaned_data.get('payment_proof')
+        # The amount follows the membership type, as it does for a new subscription.
+        subscription.payment_amount = MEMBERSHIP_FEES.get(membership_type, subscription.payment_amount)
+        subscription.state_chapter = form.cleaned_data.get('state_chapter')
+        if form.cleaned_data.get('qualification_certificate'):
+            subscription.qualification_certificate = form.cleaned_data['qualification_certificate']
+        subscription.payment_status = 'pending'  # for admin review
+        subscription.save()
+        send_subscription_receipt(subscription)
+        return redirect('subscription_pending')
+
+    return _subscribe_page(request, form, completing=subscription)
 
 # --------------------------------------------------
 
 
 @login_required
 def subscribe_success(request):
-    return render(request,'membership/subscribe_success.html')
-    
+    from frontend.inertia import render_page
+    return render_page(request, 'Member/SubscriptionOutcome', {'outcome': 'paid'}, title='Membership confirmed')
+
+
 @login_required
 def subscribe_pending(request):
-    return render(request,'membership/subscription_pending.html')
+    from frontend.inertia import render_page
+    return render_page(request, 'Member/SubscriptionOutcome', {'outcome': 'pending'}, title='Application received')
 
 
 # Here we wrote the logic for all conference related components
@@ -2702,7 +2737,7 @@ def initiate_subscription_payment(request):
                 messages.error(request, 'Please complete the form before proceeding to payment.')
                 return redirect('subscribe')
             # Determine amount
-            amount = 5500 if 'New Membership' in membership_type else 3000
+            amount = MEMBERSHIP_FEES['New Membership'] if 'New Membership' in membership_type else MEMBERSHIP_FEES['Renew Membership']
             subscription_data = {
                 'membership_type': membership_type,
                 'state_chapter': state_chapter,

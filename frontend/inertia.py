@@ -78,7 +78,7 @@ def _resolve(value):
     return value() if callable(value) else value
 
 
-def render_page(request, component, props=None, *, title=None, description=None, status=200):
+def render_page(request, component, props=None, *, title=None, description=None, status=200, noindex=False):
     """Render React page ``component`` (a path under frontend/src/pages) with ``props``.
 
     ``title`` and ``description`` are written into the first HTML response for
@@ -114,6 +114,7 @@ def render_page(request, component, props=None, *, title=None, description=None,
             'page_json': json.dumps(page, cls=PropsEncoder),
             'page_title': title,
             'page_description': description,
+            'noindex': noindex,
         }, status=status)
     response['Vary'] = 'X-Inertia'
     # Tests read what the page was given without parsing HTML.

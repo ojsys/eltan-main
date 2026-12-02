@@ -356,33 +356,31 @@ class SubscriptionPageTests(TestCase):
             email='page@example.com', password='pw-for-tests-only',
         )
 
-    def test_eltan_year_renders_as_a_dropdown_of_configured_years(self):
+    def years(self):
+        return [y['value'] for y in self.client.get('/subscribe/').inertia['props']['years']]
+
+    def test_eltan_year_is_offered_from_the_configured_years(self):
         self.client.force_login(self.user)
         response = self.client.get('/subscribe/')
 
         self.assertEqual(response.status_code, 200)
-        html = response.content.decode()
-        self.assertIn('<select name="eltan_year"', html)
-        self.assertIn('<option value="2025-2026"', html)
-        self.assertIn('<option value="2026-2027"', html)
+        self.assertEqual(response.inertia['component'], 'Member/Subscribe')
+        self.assertIn('2025-2026', self.years())
+        self.assertIn('2026-2027', self.years())
 
     def test_a_hidden_year_is_not_offered(self):
         ELTANYearSetting.objects.filter(eltan_year='2026-2027').update(is_selectable=False)
         self.client.force_login(self.user)
 
-        html = self.client.get('/subscribe/').content.decode()
-
-        self.assertIn('<option value="2025-2026"', html)
-        self.assertNotIn('<option value="2026-2027"', html)
+        self.assertIn('2025-2026', self.years())
+        self.assertNotIn('2026-2027', self.years())
 
     def test_the_current_year_is_offered_even_if_hidden(self):
         """Unticking 'selectable' on the running year must not lock members out of it."""
         ELTANYearSetting.objects.filter(eltan_year='2025-2026').update(is_selectable=False)
         self.client.force_login(self.user)
 
-        html = self.client.get('/subscribe/').content.decode()
-
-        self.assertIn('<option value="2025-2026"', html)
+        self.assertIn('2025-2026', self.years())
 
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
