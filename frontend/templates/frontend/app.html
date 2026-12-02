@@ -9,6 +9,7 @@
     <meta property="og:title" content="{{ page_title|default:'ELTAN' }}">
     <meta property="og:description" content="{{ page_description|default:'English Language Teachers Association of Nigeria' }}">
     <meta name="theme-color" content="#E67918">
+    {% if noindex %}<meta name="robots" content="noindex, nofollow">{% endif %}
     <link rel="icon" href="{% if site_settings.favicon %}{{ site_settings.favicon.url }}{% else %}{% static 'images/logo-eltan.jpeg' %}{% endif %}">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>

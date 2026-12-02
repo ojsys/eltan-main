@@ -3,7 +3,8 @@ import os
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.http import FileResponse, Http404, HttpResponse
-from django.shortcuts import get_object_or_404, redirect, render
+from django.shortcuts import get_object_or_404, redirect
+from django.urls import reverse
 from django.template.loader import render_to_string
 from django.utils import timezone
 from django.views.decorators.http import require_POST
@@ -11,6 +12,39 @@ from django.views.decorators.http import require_POST
 from . import sources
 from .forms import AchievementForm, ProfileForm
 from .models import Achievement, PortfolioProfile, PortfolioSettings, has_premium
+from frontend.inertia import form_errors, render_page
+
+
+def _entry(entry, owner=False):
+    """One line of the record as props. Evidence and edit links only for the owner."""
+    achievement = entry.achievement if owner else None
+    return {
+        'title': entry.title,
+        'category': entry.category,
+        'categoryLabel': entry.category_label,
+        'when': entry.when,
+        'provider': entry.provider,
+        'hours': float(entry.cpd_hours) if entry.cpd_hours else None,
+        'verified': entry.verified,
+        'description': entry.description,
+        'link': entry.link,
+        'isPublic': entry.is_public,
+        'id': achievement.pk if achievement else None,
+        'editUrl': reverse('portfolio:edit', args=[achievement.pk]) if achievement else None,
+        'evidenceUrl': reverse('portfolio:evidence', args=[achievement.pk]) if achievement and achievement.evidence else None,
+    }
+
+
+def _summary(summary):
+    return {
+        'count': len(summary.entries),
+        'totalHours': float(summary.total_hours),
+        'verifiedHours': float(summary.verified_hours),
+        'selfReportedHours': float(summary.self_reported_hours),
+        'byCategory': [{'label': label, 'count': count} for label, count in summary.by_category],
+        'goalHours': float(summary.goal_hours) if summary.goal_hours else None,
+        'goalPercent': summary.goal_percent,
+    }
 
 
 def _profile(user):
@@ -46,21 +80,20 @@ def overview(request):
     goal = profile.cpd_goal_hours if period == 'this_year' else None
     summary = sources.summarise(entries, start, end, goal_hours=goal)
 
-    return render(request, 'portfolio/overview.html', {
-        'profile': profile,
+    settings_row = PortfolioSettings.load()
+    return render_page(request, 'Portfolio/Overview', {
         'premium': premium,
-        'settings_row': PortfolioSettings.load(),
-        'summary': summary,
-        'entries': shown,
-        'all_categories': sorted({(entry.category, entry.category_label) for entry in entries}),
-        'category': category,
-        'period': period,
-        'period_label': period_label,
-        'period_from': request.GET.get('from', ''),
-        'period_to': request.GET.get('to', ''),
-        'upload_allowance': _upload_allowance(user),
-        'query': request.GET.urlencode(),
-    })
+        'headline': profile.headline,
+        'premiumDescription': settings_row.premium_description,
+        'summary': _summary(summary),
+        'entries': [_entry(entry, owner=True) for entry in shown],
+        'categories': [{'value': key, 'label': label} for key, label in sorted({(e.category, e.category_label) for e in entries})],
+        'filters': {'category': category, 'period': period, 'from': request.GET.get('from', ''), 'to': request.GET.get('to', '')},
+        'periodLabel': period_label,
+        'uploadAllowance': _upload_allowance(user),
+        'shareEnabled': profile.share_enabled,
+        'reportUrl': reverse('portfolio:report') + ('?' + request.GET.urlencode() if request.GET else ''),
+    }, title='My portfolio')
 
 
 @login_required
@@ -77,7 +110,7 @@ def add(request):
         achievement.save()
         messages.success(request, f'"{achievement.title}" added to your portfolio.')
         return redirect('portfolio:overview')
-    return render(request, 'portfolio/achievement_form.html', {'form': form})
+    return _achievement_page(request, form)
 
 
 @login_required
@@ -91,7 +124,35 @@ def edit(request, pk):
             achievement.evidence.storage.delete(old_evidence)
         messages.success(request, 'Entry updated.')
         return redirect('portfolio:overview')
-    return render(request, 'portfolio/achievement_form.html', {'form': form, 'achievement': achievement})
+    return _achievement_page(request, form, achievement)
+
+
+def _achievement_page(request, form, achievement=None):
+    """Add or edit a self-reported entry (React: Portfolio/AchievementForm)."""
+    fields = ('title', 'category', 'provider', 'completed_on', 'cpd_hours', 'description', 'credential_url')
+    if form.is_bound:
+        values = {name: request.POST.get(name, '') for name in fields}
+        values['is_public'] = bool(request.POST.get('is_public'))
+    elif achievement:
+        values = {name: getattr(achievement, name) if getattr(achievement, name) is not None else '' for name in fields}
+        values['cpd_hours'] = str(achievement.cpd_hours) if achievement.cpd_hours is not None else ''
+        values['is_public'] = achievement.is_public
+    else:
+        values = {name: form.fields[name].initial or '' for name in fields}
+        values['category'] = values['category'] or Achievement.WORKSHOP
+        values['is_public'] = form.fields['is_public'].initial if form.fields['is_public'].initial is not None else True
+    return render_page(request, 'Portfolio/AchievementForm', {
+        'errors': form_errors(form),
+        'values': values,
+        'categories': [{'value': value, 'label': label} for value, label in Achievement.CATEGORY_CHOICES],
+        'help': {name: str(form.fields[name].help_text) for name in form.fields if form.fields[name].help_text},
+        'editing': {
+            'id': achievement.pk,
+            'evidence': os.path.basename(achievement.evidence.name) if achievement.evidence else '',
+            'evidenceUrl': reverse('portfolio:evidence', args=[achievement.pk]) if achievement.evidence else None,
+            'deleteUrl': reverse('portfolio:delete', args=[achievement.pk]),
+        } if achievement else None,
+    }, title='Edit entry' if achievement else 'Add an achievement')
 
 
 @login_required
@@ -125,10 +186,15 @@ def settings_view(request):
         form.save()
         messages.success(request, 'Portfolio settings saved.')
         return redirect('portfolio:overview')
-    return render(request, 'portfolio/settings.html', {
-        'form': form, 'profile': profile, 'premium': has_premium(request.user),
-        'share_url': request.build_absolute_uri(profile.get_share_url()) if profile.share_token else '',
-    })
+    return render_page(request, 'Portfolio/Settings', {
+        'errors': form_errors(form),
+        'goal': request.POST.get('cpd_goal_hours', '') if form.is_bound else (str(profile.cpd_goal_hours) if profile.cpd_goal_hours is not None else ''),
+        'goalHelp': str(form.fields['cpd_goal_hours'].help_text),
+        'premium': has_premium(request.user),
+        'shareEnabled': profile.share_enabled,
+        'shareUrl': request.build_absolute_uri(profile.get_share_url()) if profile.share_token else '',
+        'eprofileEditUrl': reverse('profiles:edit'),
+    }, title='Portfolio settings')
 
 
 @login_required
@@ -167,12 +233,14 @@ def shared(request, token):
     if not has_premium(profile.user):
         raise Http404()
     entries = sources.entries_for(profile.user, public_only=True)
-    return render(request, 'portfolio/shared.html', {
-        'profile': profile,
-        'member': profile.user,
-        'entries': entries,
-        'summary': sources.summarise(entries, None, None),
-    })
+    member = profile.user
+    return render_page(request, 'Portfolio/Shared', {
+        'member': {'name': f'{member.first_name} {member.last_name}'.strip() or 'ELTAN member'},
+        'headline': profile.headline,
+        'bio': profile.bio,
+        'entries': [_entry(entry) for entry in entries],
+        'summary': _summary(sources.summarise(entries, None, None)),
+    }, title=f'{member.first_name} {member.last_name} — Portfolio', noindex=True)
 
 
 @login_required
