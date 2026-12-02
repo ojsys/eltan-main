@@ -4,6 +4,10 @@ from django.contrib import messages
 from django.contrib.auth.decorators import permission_required
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+
+from frontend.inertia import form_errors, location, render_page
+from frontend.serializers import media_url
 from django.views.decorators.http import require_POST
 
 from membership.models import Events
@@ -52,19 +56,73 @@ def event_detail(request, pk):
         }
 
     is_member = services.is_current_member(request.user)
-    return render(request, 'events/event_detail.html', {
-        'event': event,
-        'setup': setup,
-        'speakers': event.speakers.all(),
-        'album': _album_for(event),
-        'members_only_blocked': bool(setup and setup.members_only and not is_member),
-        'form': RegistrationForm(initial=initial),
-        'resend_form': ResendLinkForm(),
-        'my_registration': mine,
-        'is_member': is_member,
-        'my_fee': setup.fee_for(is_member) if setup else None,
-        'closed_reason': setup.registration_closed_reason() if setup else '',
-    })
+    return render_page(request, 'Events/Detail', {
+        'event': _event_props(event, setup),
+        'speakers': [{'name': sp.name, 'role': sp.role, 'bio': sp.bio, 'photo': media_url(sp.photo)}
+                     for sp in event.speakers.all()],
+        'album': _album_props(_album_for(event)),
+        'signup': {
+            'here': bool(setup and setup.accepts_registrations),
+            'externalUrl': event.registration_link or '',
+            'isFree': bool(setup and setup.is_free),
+            'isMember': is_member,
+            'myFee': float(setup.fee_for(is_member) or 0) if setup else None,
+            'memberFee': float(setup.member_fee or 0) if setup else None,
+            'guestFee': float(setup.guest_fee or 0) if setup else None,
+            'closedReason': setup.registration_closed_reason() if setup else '',
+            'membersOnlyBlocked': bool(setup and setup.members_only and not is_member),
+            'waitlisting': bool(setup and setup.is_waitlisting),
+            'openPlaces': setup.open_places if setup else None,
+        },
+        'mine': {
+            'status': mine.status, 'confirmed': mine.is_confirmed, 'ticket': mine.ticket_id or '',
+            'url': mine.get_absolute_url(),
+        } if mine else None,
+        'initial': initial,
+        'urls': {
+            'register': reverse('events:register', args=[event.pk]),
+            'resend': reverse('events:resend_link', args=[event.pk]),
+        },
+    }, title=event.event_title, description=event.short_description or '',
+        image=request.build_absolute_uri(event.event_image.url) if event.event_image else None)
+
+
+def _event_props(event, setup):
+    """An event's public facts. The joining link is for registrants only and never goes here."""
+    mode = setup.mode if setup else ''
+    return {
+        'id': event.pk,
+        'title': event.event_title,
+        'summary': event.short_description or '',
+        'image': media_url(event.event_image),
+        'html': event.event_desc or '',
+        'type': setup.event_type.name if setup and setup.event_type_id else 'Event',
+        'mode': setup.get_mode_display() if setup else '',
+        'online': bool(setup and mode != EventSetup.IN_PERSON),
+        'location': '' if mode == EventSetup.ONLINE else event.event_location,
+        'status': setup.status() if setup else '',
+        'statusLabel': setup.status_label if setup else '',
+        'startsAt': setup.starts_at if setup and setup.starts_at else None,
+        'endsAt': setup.ends_at if setup and setup.ends_at else None,
+        'date': event.event_date,
+        'endDate': event.event_end_date if event.event_end_date and event.event_end_date != event.event_date else None,
+        'cpdHours': float(setup.cpd_hours) if setup and setup.cpd_hours else None,
+        'cancelled': bool(setup and setup.is_cancelled),
+        'cancellationNote': setup.cancellation_note if setup else '',
+        'issuesCertificates': bool(setup and setup.issues_certificates),
+        'url': reverse('events:detail', args=[event.pk]),
+    }
+
+
+def _album_props(album):
+    if not album:
+        return None
+    return {
+        'url': album['album'].get_absolute_url(),
+        'count': album['count'],
+        'photos': [{'url': photo.get_absolute_url(), 'thumb': media_url(photo.thumbnail), 'alt': photo.alt_text}
+                   for photo in album['photos']],
+    }
 
 
 @require_POST
@@ -98,7 +156,8 @@ def register(request, pk):
 
 def _send_to_paystack(request, registration):
     try:
-        return redirect(services.start_payment(registration))
+        # A full page load to Paystack's checkout, also when the React page asked.
+        return location(request, services.start_payment(registration))
     except services.RegistrationError as exc:
         messages.error(request, str(exc))
         return redirect(registration.get_absolute_url())
@@ -150,25 +209,78 @@ def registration_page(request, token):
             and not registration.has_completed_activity):
         form = ActivityForm(setup=setup, questions=registration.event.questions.all())
 
-    return render(request, 'events/registration.html', _registration_context(
-        request, registration, setup, certificate, form,
-    ))
+    return _registration_page(request, registration, setup, certificate, form)
 
 
-def _registration_context(request, registration, setup, certificate, form):
-    verify_url = (
-        request.build_absolute_uri(certificate.get_verify_url()) if certificate else ''
-    )
-    return {
-        'registration': registration,
-        'event': registration.event,
-        'setup': setup,
-        'certificate': certificate if certificate and not certificate.is_revoked else None,
+def _registration_page(request, registration, setup, certificate, form):
+    """The attendee's page (React: Events/Registration). Private link: noindex."""
+    event = registration.event
+    verify_url = request.build_absolute_uri(certificate.get_verify_url()) if certificate else ''
+    valid_certificate = certificate if certificate and not certificate.is_revoked else None
+    token = registration.token
+
+    if registration.is_confirmed and setup and not valid_certificate:
+        if registration.has_completed_activity:
+            activity = {'state': 'done', 'submittedAt': registration.response.submitted_at}
+        elif form is not None:
+            activity = {'state': 'open', 'intro': setup.activity_intro, 'fields': _activity_fields(form),
+                        'values': {name: request.POST.get(name, '') for name in form.fields} if form.is_bound else {},
+                        'url': reverse('events:submit_activity', args=[token])}
+        else:
+            activity = {'state': 'later', 'activityOpenSoon': setup.activity_available}
+        activity['issuesCertificates'] = setup.issues_certificates
+    else:
+        activity = None
+
+    joining = None
+    if registration.is_confirmed and setup and (setup.join_link or setup.joining_instructions or setup.mode != EventSetup.ONLINE):
+        joining = {
+            'location': event.event_location if setup.mode != EventSetup.ONLINE else '',
+            'link': setup.join_link if setup.mode != EventSetup.IN_PERSON else '',
+            'instructions': setup.joining_instructions,
+        }
+
+    return render_page(request, 'Events/Registration', {
+        'errors': form_errors(form) if form is not None else {},
+        'event': {'title': event.event_title, 'startsAt': setup.starts_at if setup else None, 'date': event.event_date,
+                  'location': event.event_location, 'url': reverse('events:detail', args=[event.pk])},
+        'registration': {
+            'name': registration.full_name, 'ticket': registration.ticket_id or '', 'status': registration.status,
+            'statusLabel': registration.get_status_display(), 'confirmed': registration.is_confirmed,
+            'offered': bool(registration.waitlisted_at), 'amount': float(registration.amount) if registration.amount else None,
+            'paid': bool(registration.paid_at), 'attended': bool(registration.attended), 'canCancel': registration.can_cancel,
+        },
+        'joining': joining,
+        'certificate': {
+            'id': valid_certificate.certificate_id, 'issuedAt': valid_certificate.issued_at,
+            'title': valid_certificate.event_title, 'certificateTitle': valid_certificate.certificate_title,
+            'cpdHours': float(valid_certificate.cpd_hours) if valid_certificate.cpd_hours else None,
+            'downloadUrl': reverse('events:download_certificate', args=[token]),
+            'linkedinUrl': certificates.linkedin_url(certificate, verify_url),
+            'verifyUrl': verify_url,
+        } if valid_certificate else None,
         'revoked': bool(certificate and certificate.is_revoked),
-        'verify_url': verify_url,
-        'linkedin_url': certificates.linkedin_url(certificate, verify_url) if certificate else '',
-        'form': form,
-    }
+        'activity': activity,
+        'urls': {'pay': reverse('events:pay', args=[token]), 'cancel': reverse('events:cancel_registration', args=[token])},
+    }, title=f'Your registration — {event.event_title}', noindex=True)
+
+
+def _activity_fields(form):
+    """The activity form's fields, described for the page to draw."""
+    from .models import EventQuestion
+
+    kinds = {}
+    for question in form.questions:
+        kinds[f'q{question.pk}'] = question.kind
+    fields = []
+    for name, field in form.fields.items():
+        kind = 'code' if name == 'attendance_code' else kinds.get(name, EventQuestion.LONG_TEXT)
+        fields.append({
+            'name': name, 'label': str(field.label), 'kind': kind, 'required': field.required,
+            'help': str(field.help_text or ''),
+            'choices': [value for value, _ in getattr(field, 'choices', [])],
+        })
+    return fields
 
 
 @require_POST
@@ -194,9 +306,7 @@ def submit_activity(request, token):
             return redirect(registration.get_absolute_url())
 
     registration.refresh_from_db()
-    return render(request, 'events/registration.html', _registration_context(
-        request, registration, setup, None, form,
-    ))
+    return _registration_page(request, registration, setup, None, form)
 
 
 def download_certificate(request, token):
@@ -219,9 +329,26 @@ def verify_certificate(request, certificate_id):
         EventCertificate.objects.select_related('registration__event')
         .filter(certificate_id__iexact=(certificate_id or '').strip()).first()
     )
-    return render(request, 'events/verify.html', {
-        'certificate': certificate, 'certificate_id': certificate_id,
-    })
+    return _verify_page(request, certificate, certificate_id)
+
+
+def _verify_page(request, certificate, certificate_id, lookup=False):
+    if lookup:
+        result = None
+    elif certificate and not certificate.is_revoked:
+        event = certificate.registration.event
+        result = {
+            'state': 'valid', 'id': certificate.certificate_id, 'name': certificate.participant_name,
+            'event': certificate.event_title, 'eventUrl': reverse('events:detail', args=[event.pk]) if event.is_published else None,
+            'held': event.event_date, 'cpdHours': float(certificate.cpd_hours) if certificate.cpd_hours else None,
+            'issuedAt': certificate.issued_at, 'certificateTitle': certificate.certificate_title,
+        }
+    elif certificate:
+        result = {'state': 'revoked', 'id': certificate.certificate_id}
+    else:
+        result = {'state': 'missing', 'id': certificate_id}
+    return render_page(request, 'Events/Verify', {'result': result, 'lookupUrl': reverse('events:verify_lookup')},
+                       title='Verify an event certificate')
 
 
 @require_POST
@@ -263,7 +390,7 @@ def verify_lookup(request):
     code = (request.GET.get('code') or '').strip()
     if code:
         return redirect('events:verify_certificate', certificate_id=code)
-    return render(request, 'events/verify.html', {'lookup': True})
+    return _verify_page(request, None, '', lookup=True)
 
 
 @permission_required('events.change_eventregistration', raise_exception=True)
@@ -278,10 +405,13 @@ def check_in(request, pk):
         result = {'registration': registration, 'message': message,
                   'ok': bool(registration and registration.attended)}
     confirmed = event.registrations.filter(status=EventRegistration.CONFIRMED)
-    return render(request, 'events/check_in.html', {
-        'event': event,
-        'result': result,
-        'confirmed_count': confirmed.count(),
-        'attended_count': confirmed.filter(attended_at__isnull=False).count(),
-        'recent': confirmed.filter(attended_at__isnull=False).order_by('-attended_at')[:10],
-    })
+    return render_page(request, 'Events/CheckIn', {
+        'event': {'title': event.event_title, 'id': event.pk},
+        'result': {'message': result['message'], 'ok': result['ok'],
+                   'name': result['registration'].full_name if result['registration'] else ''} if result else None,
+        'confirmedCount': confirmed.count(),
+        'attendedCount': confirmed.filter(attended_at__isnull=False).count(),
+        'recent': [{'name': r.full_name, 'at': r.attended_at, 'ticket': r.ticket_id}
+                   for r in confirmed.filter(attended_at__isnull=False).order_by('-attended_at')[:10]],
+        'adminUrl': reverse('admin:events_eventregistration_changelist') + f'?event__id__exact={event.pk}',
+    }, title=f'Check-in — {event.event_title}', noindex=True)

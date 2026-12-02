@@ -23,6 +23,7 @@
         gtag('js', new Date());
         gtag('config', 'G-D6VDFGP84T');
     </script>
+    {% if head %}{{ head|safe }}{% endif %}
     {% vite_assets %}
 </head>
 <body>

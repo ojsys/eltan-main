@@ -208,7 +208,8 @@ export function PageHero({ eyebrow, title, intro, children, className }) {
   )
 }
 
-export function Html({ html, className }) {
-  // Copy written by staff in the admin's rich-text editor.
-  return <div className={cx('prose-eltan', className)} dangerouslySetInnerHTML={{ __html: html }} />
+export function Html({ html, className, bare = false }) {
+  // Copy written by staff in the admin's rich-text editor. `bare` drops the site's
+  // rich-text styling for pages that bring their own (the journal's paper style).
+  return <div className={cx(!bare && 'prose-eltan', className)} dangerouslySetInnerHTML={{ __html: html }} />
 }

@@ -144,9 +144,9 @@ class FreeRegistrationTests(EventTestCase):
         registration = EventRegistration.objects.get(email='bola@example.com')
         self.assertRedirects(response, registration.get_absolute_url())
 
-        page = self.client.get(registration.get_absolute_url())
-        self.assertContains(page, registration.ticket_id)
-        self.assertContains(page, 'Join the session')
+        props = self.client.get(registration.get_absolute_url()).inertia['props']
+        self.assertEqual(props['registration']['ticket'], registration.ticket_id)
+        self.assertIn('zoom.example', props['joining']['link'])
 
     def test_a_forged_link_is_refused(self):
         registration = self.register_guest()
@@ -154,9 +154,10 @@ class FreeRegistrationTests(EventTestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_the_detail_page_shows_the_form(self):
-        response = self.client.get(reverse('events:detail', args=[self.event.pk]))
-        self.assertContains(response, 'Register')
-        self.assertContains(response, '2 CPD hours')
+        props = self.client.get(reverse('events:detail', args=[self.event.pk])).inertia['props']
+        self.assertTrue(props['signup']['here'])
+        self.assertEqual(props['signup']['closedReason'], '')
+        self.assertEqual(props['event']['cpdHours'], 2)
 
     def test_resend_link_answers_the_same_for_unknown_addresses(self):
         self.register_guest()
@@ -182,6 +183,14 @@ class PaidRegistrationTests(EventTestCase):
             'status': True, 'data': {'authorization_url': 'https://checkout.paystack.test/abc'},
         }
         return patch('events.services.requests.post', return_value=response)
+
+    def test_the_react_page_is_handed_to_paystack_with_a_full_page_load(self):
+        with self.paystack_initialise():
+            response = self.client.post(reverse('events:register', args=[self.event.pk]), {
+                'first_name': 'Bola', 'last_name': 'Ade', 'email': 'bola@example.com',
+            }, HTTP_X_INERTIA='true')
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response['X-Inertia-Location'], 'https://checkout.paystack.test/abc')
 
     def webhook(self, registration, amount=None):
         payload = json.dumps({
@@ -291,9 +300,9 @@ class ActivityTests(EventTestCase):
         self.assertEqual(len(mail.outbox), 1)
         self.assertIn(certificate.certificate_id, mail.outbox[0].body)
 
-        page = self.client.get(self.registration.get_absolute_url())
-        self.assertContains(page, 'Download certificate')
-        self.assertContains(page, 'linkedin.com/profile/add')
+        certificate_props = self.client.get(self.registration.get_absolute_url()).inertia['props']['certificate']
+        self.assertEqual(certificate_props['downloadUrl'], reverse('events:download_certificate', args=[self.registration.token]))
+        self.assertIn('linkedin.com/profile/add', certificate_props['linkedinUrl'])
 
     def test_a_wrong_code_is_refused_and_counted(self):
         self.open_activity()
@@ -366,20 +375,19 @@ class CertificateTests(EventTestCase):
         self.assertIn('Ụzọ Nwankwọ', text)
 
     def test_verification_confirms_a_genuine_certificate(self):
-        response = self.client.get(reverse('events:verify_certificate', args=[self.certificate.certificate_id]))
-        self.assertContains(response, 'Genuine certificate')
-        self.assertContains(response, 'Ụzọ Nwankwọ')
+        result = self.client.get(reverse('events:verify_certificate', args=[self.certificate.certificate_id])).inertia['props']['result']
+        self.assertEqual((result['state'], result['name']), ('valid', 'Ụzọ Nwankwọ'))
 
     def test_a_revoked_certificate_is_reported_and_not_served(self):
         EventCertificate.objects.filter(pk=self.certificate.pk).update(is_revoked=True)
         response = self.client.get(reverse('events:verify_certificate', args=[self.certificate.certificate_id]))
-        self.assertContains(response, 'withdrawn')
+        self.assertEqual(response.inertia['props']['result']['state'], 'revoked')
         download = self.client.get(reverse('events:download_certificate', args=[self.registration.token]))
         self.assertEqual(download.status_code, 404)
 
     def test_an_unknown_id_is_not_found(self):
         response = self.client.get(reverse('events:verify_certificate', args=['ELTAN-EVT-2026-NOPE00']))
-        self.assertContains(response, 'Not valid: no certificate found')
+        self.assertEqual(response.inertia['props']['result'], {'state': 'missing', 'id': 'ELTAN-EVT-2026-NOPE00'})
 
     def test_the_linkedin_link_carries_the_certificate(self):
         from urllib.parse import parse_qs, urlparse
@@ -473,10 +481,11 @@ class EventDetailsTests(EventTestCase):
         self.setup.save()
         EventSpeaker.objects.create(event=self.event, name='Prof. Funmi Adeyemi', role='University of Lagos')
         page = self.client.get(reverse('events:detail', args=[self.event.pk]))
-        self.assertContains(page, 'Webinar · Online')
-        self.assertContains(page, 'Prof. Funmi Adeyemi')
-        self.assertContains(page, 'Upcoming')
-        # An online event's link is for registrants only.
+        props = page.inertia['props']
+        self.assertEqual((props['event']['type'], props['event']['mode']), ('Webinar', 'Online'))
+        self.assertEqual([sp['name'] for sp in props['speakers']], ['Prof. Funmi Adeyemi'])
+        self.assertEqual(props['event']['statusLabel'], 'Upcoming')
+        # An online event's link is for registrants only: not anywhere in the page.
         self.assertNotContains(page, 'zoom.example')
 
 
@@ -542,8 +551,8 @@ class MembersOnlyTests(EventTestCase):
         self.assertTrue(registration.is_confirmed)
 
     def test_the_page_asks_guests_to_sign_in(self):
-        page = self.client.get(reverse('events:detail', args=[self.event.pk]))
-        self.assertContains(page, 'Sign in to register')
+        signup = self.client.get(reverse('events:detail', args=[self.event.pk])).inertia['props']['signup']
+        self.assertTrue(signup['membersOnlyBlocked'])
 
 
 class WaitlistTests(EventTestCase):
@@ -606,10 +615,9 @@ class WaitlistTests(EventTestCase):
 
     def test_an_attendee_leaves_the_waitlist_from_their_page(self):
         second = self.register_guest('two@example.com')
-        page = self.client.get(second.get_absolute_url())
-        self.assertContains(page, 'On the waitlist')
-        self.assertContains(page, 'Leave the waitlist')
-        self.assertNotContains(page, 'Complete payment')
+        props = self.client.get(second.get_absolute_url()).inertia['props']['registration']
+        self.assertEqual(props['status'], EventRegistration.WAITLISTED)
+        self.assertTrue(props['canCancel'])
         self.client.post(reverse('events:cancel_registration', args=[second.token]))
         second.refresh_from_db()
         self.assertEqual(second.status, EventRegistration.CANCELLED)
@@ -794,7 +802,8 @@ class CertificateDesignTests(EventTestCase):
         response = self.client.get(reverse('events:verify_lookup'), {'code': self.certificate.certificate_id})
         self.assertRedirects(response, self.certificate.get_verify_url())
         page = self.client.get(reverse('events:verify_lookup'))
-        self.assertContains(page, 'Enter the certificate ID')
+        self.assertEqual(page.inertia['component'], 'Events/Verify')
+        self.assertIsNone(page.inertia['props']['result'])
 
 
 class RevokeReissueTests(EventTestCase):
@@ -831,7 +840,7 @@ class RevokeReissueTests(EventTestCase):
         self.assertEqual((entry.action, entry.reason, entry.by), (CertificateLog.REVOKED,
                          'Attendance recorded in error', self.staff))
         page = self.client.get(self.certificate.get_verify_url())
-        self.assertContains(page, 'Not valid')
+        self.assertEqual(page.inertia['props']['result']['state'], 'revoked')
 
     def test_reissuing_takes_the_corrected_name_and_keeps_the_id(self):
         EventRegistration.objects.filter(pk=self.registration.pk).update(first_name='Uzo')

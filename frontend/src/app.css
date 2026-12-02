@@ -64,3 +64,45 @@
   .prose-eltan td, .prose-eltan th { @apply border border-line px-3 py-2; }
   .prose-eltan strong { @apply font-semibold text-ink; }
 }
+
+/* JELTAN: the journal's reading surface. A serif, a measured column, and what a
+   typeset paper needs (hanging references, ruled tables, figures). */
+@theme {
+  --font-paper: "Source Serif 4", "Source Serif Pro", Charter, "Iowan Old Style", Georgia, serif;
+  --color-journal: #10202f;
+  --color-journal-accent: #b45309;
+}
+
+@layer components {
+  .paper-prose { font-family: var(--font-paper); font-size: 1.0625rem; line-height: 1.75; color: #33404d; max-width: 68ch; }
+  .paper-prose p { margin: 0 0 1.1em; }
+  .paper-prose h2 { font-family: var(--font-paper); font-size: 1.35rem; font-weight: 600; color: var(--color-journal); margin: 1.8em 0 .6em; }
+  .paper-prose h3 { font-family: var(--font-sans); font-size: 1rem; font-weight: 700; color: var(--color-journal); margin: 1.6em 0 .5em; }
+  .paper-prose ul, .paper-prose ol { margin: 0 0 1.1em; padding-left: 1.3em; }
+  .paper-prose ul { list-style: disc; }
+  .paper-prose ol { list-style: decimal; }
+  .paper-prose li { margin-bottom: .45em; }
+  .paper-prose a { color: var(--color-journal); text-decoration: underline; text-decoration-color: var(--color-journal-accent); text-underline-offset: .18em; }
+  .paper-prose a:hover { color: var(--color-journal-accent); }
+  .paper-prose strong { color: var(--color-journal); font-weight: 600; }
+  .paper-prose blockquote { margin: 1.4em 0; padding-left: 1.1em; border-left: 3px solid var(--color-journal-accent); font-style: italic; }
+
+  .paper-body h2 { font-family: var(--font-sans); font-size: 1.05rem; font-weight: 700; color: var(--color-journal); margin: 2rem 0 .6rem; scroll-margin-top: 6rem; }
+  .paper-body h3 { font-family: var(--font-sans); font-size: .95rem; font-weight: 600; margin: 1.5rem 0 .5rem; scroll-margin-top: 6rem; }
+  .paper-body h4 { font-size: .95rem; font-style: italic; font-weight: 500; margin: 1.2rem 0 .4rem; scroll-margin-top: 6rem; }
+  .paper-body h2:target, .paper-body h3:target { animation: paper-target 2.4s ease-out; }
+  .paper-body h2 + p, .paper-body h3 + p { margin-top: 0; }
+  .paper-body p { margin: 0 0 .95rem; }
+  .paper-body p.manuscript-byline { display: none; }
+  .paper-body figure { margin: 1.6rem 0; padding: 1rem; text-align: center; background: #f7f5f2; border-radius: .75rem; }
+  .paper-body img { max-width: 100%; height: auto; border-radius: .5rem; }
+  .paper-body table { width: 100%; margin: 1.2rem 0; font-family: var(--font-sans); font-size: .85rem; border-collapse: collapse; border-top: 1px solid var(--color-journal); border-bottom: 1px solid var(--color-journal); }
+  .paper-body th { text-align: left; font-weight: 600; padding: .5rem .55rem; border-bottom: 1px solid #d9d4cc; }
+  .paper-body td { padding: .45rem .55rem; vertical-align: top; }
+  .paper-body p.reference { margin: 0 0 .5rem 1.6rem; text-indent: -1.6rem; font-size: .93rem; line-height: 1.55; }
+}
+
+@keyframes paper-target {
+  0%, 40% { background: var(--color-brand-100); box-shadow: -.5rem 0 0 var(--color-brand-100); }
+  100% { background: transparent; box-shadow: none; }
+}

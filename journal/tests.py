@@ -221,7 +221,7 @@ class SubmissionFlowTests(JournalTestCase):
 
         response = self.client.get(reverse('journal:submit'))
 
-        self.assertContains(response, 'Submissions are closed')
+        self.assertEqual(response.inertia['component'], 'Journal/Closed')
 
     def test_submitting_requires_login(self):
         response = self.client.get(reverse('journal:submit'))
@@ -426,7 +426,7 @@ class ReviewFlowTests(JournalTestCase):
 
         response = self.client.get(reverse('journal:review', args=[assignment.token]))
 
-        self.assertContains(response, 'This review is closed')
+        self.assertEqual(response.inertia['props']['state'], 'closed')
 
     def test_an_unknown_token_is_a_404(self):
         self.assertEqual(
@@ -2499,8 +2499,7 @@ class TypesettingTests(JournalTestCase):
         response = self.client.get(reverse('journal:article_detail', args=[article.slug]))
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'Full text')
-        self.assertContains(response, 'Fluency has long been treated')
+        self.assertIn('Fluency has long been treated', response.inertia['props']['article']['bodyHtml'])
 
     # --- from somebody else's PDF ----------------------------------------
 
@@ -3889,7 +3888,8 @@ class BookletViewTests(BookletTestCase):
         Issue.objects.filter(pk=self.issue.pk).update(booklet_is_public=True)
 
         page = self.client.get(reverse('journal:issue_detail', args=[self.issue.slug]))
-        self.assertContains(page, 'Download full issue (PDF)')
+        self.assertEqual(page.inertia['props']['issue']['bookletUrl'],
+                         reverse('journal:issue_booklet', args=[self.issue.slug]))
 
         response = self.client.get(reverse('journal:issue_booklet', args=[self.issue.slug]))
         self.assertEqual(response.status_code, 200)
@@ -4457,3 +4457,24 @@ class ChiefTaskTests(JournalTestCase):
         self.client.post(reverse('journal:waive_apc', args=[self.submission.pk]))
         self.submission.refresh_from_db()
         self.assertEqual(self.submission.apc_status, Submission.APC_PAID)
+
+
+class ReactArticlePageTests(TestCase):
+    """The React article page keeps its Google Scholar and Dublin Core tags in the HTML head."""
+
+    def test_citation_metadata_is_server_rendered(self):
+        from datetime import datetime
+
+        from django.utils import timezone
+
+        article = Article.objects.create(
+            title='Task repetition and oral fluency', slug='task-repetition', abstract='We studied fluency.',
+            is_published=True, published_at=timezone.make_aware(datetime(2027, 3, 1)),
+        )
+        html = self.client.get(reverse('journal:article_detail', args=[article.slug])).content.decode()
+        head = html.split('</head>')[0]
+        article.refresh_from_db()
+        self.assertIn(f'<meta name="citation_title" content="{article.title}">', head)
+        self.assertIn('name="citation_publication_date" content="2027/03/01"', head)
+        self.assertIn('name="DC.title"', head)
+        self.assertIn('application/rss+xml', head)
