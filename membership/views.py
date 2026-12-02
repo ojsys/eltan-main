@@ -398,25 +398,94 @@ def dash(request):
         certificate_registrations = []
         pending_certificate_registrations = []
 
-    context = {
-        'active_subscription': active_subscription,
-        'membership_progress': membership_progress,
-        'certificate_registrations': certificate_registrations,
-        'pending_certificate_registrations': pending_certificate_registrations,
-        'stats': stats,
-        'upcoming_events': upcoming_events,
-        'latest_news': latest_news,
-        'user_sigs': user_sigs,
-        'my_event_registrations': my_event_registrations,
-        'event_activities_due': event_activities_due,
-        'event_badges': event_badges,
-        'current_date': today,
-        # most-recent subscription regardless of payment, so we can show cert-pending notice
-        'latest_subscription': subscription,
-    }
+    from frontend.inertia import render_page
 
-    # Use the modern dashboard theme
-    return render(request, 'dashboard/modern_dashboard.html', context)
+    def membership_props(sub, progress=0):
+        return {
+            'type': sub.membership_type,
+            'year': sub.eltan_year,
+            'start': sub.start_date,
+            'end': sub.end_date,
+            'chapter': sub.state_chapter or '',
+            'daysLeft': getattr(sub, 'days_remaining', None),
+            'progress': progress,
+            'verification': sub.certificate_status,
+            'paymentStatus': sub.payment_status,
+            'canDownloadCertificate': bool(sub.can_download_certificate),
+        }
+
+    props = {
+        'member': {
+            'firstName': user.first_name,
+            'name': user.get_full_name() or user.email,
+            'eltanNumber': user.eltan_number or '',
+            'photo': _profile_photo(user),
+        },
+        'today': today,
+        'membership': membership_props(active_subscription, membership_progress) if active_subscription else None,
+        'latest': membership_props(subscription) if subscription else None,
+        'stats': {**stats, 'sigs': len(user_sigs)},
+        'conferenceCertificates': {
+            'ready': [{'title': r.conference.title, 'year': r.conference.start_date.year,
+                       'url': reverse('conference_certificate', args=[r.pk])} for r in certificate_registrations],
+            'pending': [{'title': r.conference.title, 'year': r.conference.start_date.year}
+                        for r in pending_certificate_registrations],
+        },
+        'activitiesDue': [{'title': r.event.event_title, 'url': r.get_absolute_url()} for r in event_activities_due],
+        'badges': [{
+            'title': c.event_title,
+            'certificateTitle': c.certificate_title,
+            'cpdHours': float(c.cpd_hours) if c.cpd_hours else None,
+            'year': c.issued_at.year,
+            'downloadUrl': reverse('events:download_certificate', args=[c.registration.token]),
+            'linkedinUrl': c.linkedin_url,
+            'verifyUrl': c.get_verify_url(),
+        } for c in event_badges],
+        'registrations': [{
+            'title': r.event.event_title,
+            'date': r.event.event_date,
+            'url': r.get_absolute_url(),
+            'ticket': r.ticket_id or '',
+            'activity': 'done' if r.has_completed_activity else ('open' if r in event_activities_due else ''),
+        } for r in my_event_registrations if not getattr(r, 'certificate', None)],
+        'upcoming': [{'title': e.event_title, 'date': e.event_date, 'url': reverse('events:detail', args=[e.pk])}
+                     for e in upcoming_events],
+        'news': [{'headline': n.headline, 'date': n.date_added, 'url': reverse('news_detail', args=[n.pk])}
+                 for n in latest_news],
+        'sigs': [{'title': sig.title, 'members': sig.member_count, 'url': reverse('sig_detail', args=[sig.pk])}
+                 for sig in user_sigs],
+        'links': {
+            'subscribe': reverse('subscribe'),
+            'certificates': reverse('list_certificates'),
+            'conferences': reverse('my_conferences'),
+            'eprofile': reverse('profiles:me'),
+            'portfolio': reverse('portfolio:overview'),
+            'resources': reverse('resource'),
+            'profileUpdate': reverse('profile_update'),
+            'sigs': reverse('sigs'),
+            'events': reverse('events'),
+            'news': reverse('news'),
+            'whatsapp': 'https://chat.whatsapp.com/FjROkOB9wf59UGYKPkPVIB?mode=r_t',
+            'constitution': static('resources/Constitution.pdf'),
+        },
+    }
+    return render_page(request, 'Member/Dashboard', props, title='Dashboard')
+
+
+def _profile_photo(user):
+    """The member's eProfile photo, or their membership profile picture, or None."""
+    try:
+        profile = user.profile
+        if profile.photo:
+            return profile.photo.url
+    except Exception:
+        pass
+    try:
+        if user.memberprofile.profile_pic:
+            return user.memberprofile.profile_pic.url
+    except Exception:
+        pass
+    return None
 
 
 
@@ -1734,10 +1803,27 @@ def my_conferences(request):
         .select_related('conference')
     )
 
-    context = {
-        'registrations': registrations,
-    }
-    return render(request, 'membership/my_conferences.html', context)
+    from frontend import serializers as ser
+    from frontend.inertia import render_page
+
+    def row(r):
+        c = r.conference
+        return {
+            'id': r.pk,
+            'title': c.title, 'start': c.start_date, 'end': c.end_date, 'venue': c.venue,
+            'image': ser.media_url(c.image),
+            'paymentStatus': r.payment_status, 'ticket': r.ticket_id or '',
+            'certificate': 'ready' if r.certificate_available else ('unpaid' if r.payment_status != 'completed' else 'pending'),
+            'certificateName': r.participant_name if r.certificate_available else '',
+            'certificateUrl': reverse('conference_certificate', args=[r.pk]) if r.certificate_available else None,
+            'detailUrl': reverse('conference_registration_detail', args=[r.pk]),
+        }
+
+    return render_page(request, 'Member/Conferences', {
+        'registrations': [row(r) for r in registrations.order_by('-conference__start_date')],
+        'conferencesUrl': reverse('conference_list'),
+        'lookupUrl': reverse('certificate_lookup'),
+    }, title='My conferences')
 
 
 # ---------------------------------------------------------------------------
@@ -2127,9 +2213,7 @@ def register_for_conference(request, conference_id):
 
 @login_required
 def user_conferences(request):
-    conferences = EltanConference.objects.all()
-    user_conferences = EltanConferenceRegistration.objects.filter(user=request.user)
-    return render(request, 'membership/my_conferences.html', {'user_conferences': user_conferences, 'conferences': conferences})
+    return redirect('my_conferences')
     
     
 ###### Conference Page
@@ -2221,20 +2305,43 @@ def my_cpds(request):
 # ----------- User Update Views -------------------
 @login_required
 def profile_update(request):
+    """Contact details and photo (React: Member/ProfileUpdate)."""
+    from frontend.inertia import form_errors, render_page
+
+    profile = request.user.memberprofile
     if request.method == 'POST':
-        form = MemberProfileUpdateForm(request.POST, request.FILES, instance=request.user.memberprofile)
+        form = MemberProfileUpdateForm(request.POST, request.FILES, instance=profile)
         if form.is_valid():
             form.save()
-            return redirect('profile_update_success')
+            messages.success(request, 'Your details are saved.')
+            return redirect('dash')
     else:
-        form = MemberProfileUpdateForm(instance=request.user.memberprofile)
-    context = {'form': form}
-    return render(request,'membership/update_profile.html', context)
+        form = MemberProfileUpdateForm(instance=profile)
+
+    def choices(field):
+        # The model's choices start with a "Select …" placeholder; the page has its own.
+        return [{'value': value, 'label': label} for value, label in form.fields[field].choices
+                if value and str(value).lower() != 'select']
+
+    fields = ('gender', 'phone_number', 'address', 'city', 'state', 'zip_code', 'country', 'date_of_birth')
+    if form.is_bound:
+        values = {name: request.POST.get(name, '') for name in fields}
+    else:
+        values = {name: getattr(profile, name) or '' for name in fields}
+    return render_page(request, 'Member/ProfileUpdate', {
+        'errors': form_errors(form),
+        'values': values,
+        'photo': profile.profile_pic.url if profile.profile_pic else None,
+        'genders': choices('gender'),
+        'states': choices('state'),
+        'eprofileUrl': reverse('profiles:edit'),
+    }, title='Update your details')
 
 
 @login_required
 def profile_update_success(request):
-    return render(request,'membership/profile_update_success.html')
+    # Saving now returns to the dashboard with a confirmation; old links land there too.
+    return redirect('dash')
 
 # ----------- Download Certificate Views -------------------
 @login_required
@@ -2363,13 +2470,32 @@ def list_certificates(request):
     # Identify ELTAN years the user has not subscribed to
     missing_eltan_years = [y for y in year_range if y.eltan_year not in user_years]
 
-    context = {
-        'current_subscription': current_subscription,
-        'past_subscriptions': past_subscriptions,
-        'missing_eltan_years': missing_eltan_years,
-    }
+    from frontend.inertia import render_page
 
-    return render(request, 'membership/list_certificates.html', context)
+    def row(sub):
+        if sub.can_download_certificate:
+            state, url = 'download', reverse('generate_certificate', args=[sub.pk])
+        elif sub.payment_status == 'paid' and sub.certificate_status == 'pending':
+            state, url = 'pending', None
+        elif sub.payment_status == 'paid' and sub.certificate_status == 'rejected':
+            state, url = 'rejected', None
+        elif sub.payment_status == 'paid':
+            state, url = 'unavailable', None
+        else:
+            state, url = 'pay', reverse('complete_subscription_payment', args=[sub.pk])
+        return {
+            'id': sub.pk, 'year': sub.eltan_year, 'type': sub.membership_type,
+            'start': sub.start_date, 'end': sub.end_date, 'chapter': sub.state_chapter or '',
+            'paymentStatus': sub.payment_status, 'state': state, 'url': url,
+        }
+
+    return render_page(request, 'Member/Certificates', {
+        'current': row(current_subscription) if current_subscription else None,
+        'past': [row(sub) for sub in past_subscriptions],
+        'missingYears': [{'year': y.eltan_year, 'url': reverse('subscribe_past_year', args=[y.eltan_year])}
+                         for y in missing_eltan_years],
+        'subscribeUrl': reverse('subscribe'),
+    }, title='My certificates')
 
     
 

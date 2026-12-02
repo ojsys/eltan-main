@@ -130,3 +130,54 @@ class AuthPageTests(TestCase):
         self.assertEqual(self.client.get(reverse('password_reset_done')).inertia['props']['step'], 'sent')
         bad = self.client.get(reverse('password_reset_confirm', args=['MQ', 'bad-token']))
         self.assertEqual(bad.inertia['props']['step'], 'invalid')
+
+
+class MemberPageTests(TestCase):
+    def setUp(self):
+        from membership.models import MemberProfile, Subscription
+
+        self.user = get_user_model().objects.create_user(
+            email='ada@example.com', password='right-pass-123', first_name='Ada', last_name='Obi', gender='Female')
+        MemberProfile.objects.get_or_create(user=self.user)
+        self.client.force_login(self.user)
+        today = timezone.now().date()
+        self.current = Subscription.objects.create(
+            user=self.user, eltan_year='2026-2027', payment_status='paid', certificate_status='approved')
+        Subscription.objects.filter(pk=self.current.pk).update(
+            start_date=today - timedelta(days=10), end_date=today + timedelta(days=300))
+        self.old = Subscription.objects.create(
+            user=self.user, eltan_year='2024-2025', payment_status='paid', certificate_status='approved')
+        Subscription.objects.filter(pk=self.old.pk).update(
+            start_date=today - timedelta(days=800), end_date=today - timedelta(days=435))
+
+    def test_dashboard_shows_the_active_membership(self):
+        props = self.client.get(reverse('dash')).inertia['props']
+        self.assertEqual(props['membership']['year'], '2026-2027')
+        self.assertTrue(props['membership']['canDownloadCertificate'])
+
+    def test_certificates_page_states(self):
+        props = self.client.get(reverse('list_certificates')).inertia['props']
+        self.assertEqual(props['current']['state'], 'download')
+        self.assertEqual(props['current']['url'], reverse('generate_certificate', args=[self.current.pk]))
+        # An ended year is not offered as "complete payment".
+        self.assertEqual([p['state'] for p in props['past']], ['unavailable'])
+
+    def test_conferences_page_lists_nothing_for_a_new_member(self):
+        props = self.client.get(reverse('my_conferences')).inertia['props']
+        self.assertEqual(props['registrations'], [])
+
+    def test_profile_update_saves_and_returns_to_the_dashboard(self):
+        page = self.client.get(reverse('profile_update')).inertia
+        self.assertEqual(page['component'], 'Member/ProfileUpdate')
+        state = page['props']['states'][0]['value']
+        self.assertNotIn('select', [g['value'].lower() for g in page['props']['genders']])
+        response = self.client.post(reverse('profile_update'), {
+            'gender': 'female', 'phone_number': '08030000000', 'city': 'Jos', 'state': state, 'country': 'Nigeria',
+        })
+        self.assertRedirects(response, reverse('dash'), fetch_redirect_response=False)
+        self.user.memberprofile.refresh_from_db()
+        self.assertEqual(self.user.memberprofile.city, 'Jos')
+
+    def test_profile_update_errors_come_back_as_props(self):
+        response = self.client.post(reverse('profile_update'), {'gender': 'Nonsense'}, **INERTIA)
+        self.assertIn('gender', json.loads(response.content)['props']['errors'])

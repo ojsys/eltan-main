@@ -36,7 +36,7 @@ function Logo({ site, light }) {
       />
       <span className="leading-none">
         <span className={cx('block text-lg font-extrabold tracking-tight', light ? 'text-white' : 'text-ink')}>{site.name}</span>
-        <span className={cx('hidden text-[0.68rem] font-medium tracking-wide sm:block', light ? 'text-stone-400' : 'text-stone-500')}>
+        <span className={cx('hidden text-[0.68rem] font-medium tracking-wide whitespace-nowrap sm:block lg:hidden xl:block', light ? 'text-stone-400' : 'text-stone-500')}>
           English Language Teachers Association of Nigeria
         </span>
       </span>
@@ -164,7 +164,7 @@ function Header() {
                   <p className="truncate text-xs text-stone-500">{user.email}</p>
                 </div>
                 <div className="pt-1.5">
-                  <a href="/dash/" className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium hover:bg-stone-50"><LayoutDashboard className="size-4 text-stone-500" aria-hidden />Dashboard</a>
+                  <AppLink href="/dash/" className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium hover:bg-stone-50"><LayoutDashboard className="size-4 text-stone-500" aria-hidden />Dashboard</AppLink>
                   <a href="/members/me/" className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium hover:bg-stone-50"><UserRound className="size-4 text-stone-500" aria-hidden />My eProfile</a>
                   <a href={urls.logout} className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-red-700 hover:bg-red-50"><LogOut className="size-4" aria-hidden />Sign out</a>
                 </div>

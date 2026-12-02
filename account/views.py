@@ -78,7 +78,8 @@ def register(request):
         form = CustomUserCreationForm()
 
     def choices(field):
-        return [{'value': value, 'label': label} for value, label in form.fields[field].choices if value]
+        return [{'value': value, 'label': label} for value, label in form.fields[field].choices
+                if value and str(value).lower() != 'select']
 
     return render_page(request, 'Auth/Register', {
         'errors': form_errors(form),

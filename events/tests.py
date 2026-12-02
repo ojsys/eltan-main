@@ -400,16 +400,17 @@ class DashboardTests(EventTestCase):
         self.client.force_login(member)
 
         page = self.client.get(reverse('dash'))
-        self.assertContains(page, 'Complete the activity')
+        self.assertEqual([a['title'] for a in page.inertia['props']['activitiesDue']], [self.event.event_title])
 
         services.complete_activity(
             EventRegistration.objects.get(pk=registration.pk), 'fluency',
             [(question, 'answer') for question in self.event.questions.all()],
         )
-        page = self.client.get(reverse('dash'))
-        self.assertContains(page, 'My Events &amp; Badges')
-        self.assertContains(page, 'linkedin.com/profile/add')
-        self.assertEqual(page.context['stats']['certificates_earned'], 1)
+        props = self.client.get(reverse('dash')).inertia['props']
+        self.assertEqual(props['activitiesDue'], [])
+        self.assertEqual(len(props['badges']), 1)
+        self.assertIn('linkedin.com/profile/add', props['badges'][0]['linkedinUrl'])
+        self.assertEqual(props['stats']['certificates_earned'], 1)
 
 
 class AdminTests(EventTestCase):
