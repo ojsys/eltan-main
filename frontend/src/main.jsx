@@ -3,14 +3,14 @@ import { createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createInertiaApp, router } from '@inertiajs/react'
 import SiteLayout from './layouts/SiteLayout'
+import { csrfToken, setCsrfToken } from './lib/csrf'
 
 const pages = import.meta.glob('./pages/**/*.jsx')
 
 // Django checks the CSRF token on every POST. The token comes with each page.
-let csrfToken = null
-router.on('navigate', (event) => { csrfToken = event.detail.page.props.csrfToken })
+router.on('navigate', (event) => setCsrfToken(event.detail.page.props.csrfToken))
 router.on('before', (event) => {
-  if (csrfToken) event.detail.visit.headers['X-CSRFToken'] = csrfToken
+  if (csrfToken()) event.detail.visit.headers['X-CSRFToken'] = csrfToken()
 })
 
 // A link to a page that is still a Django template comes back as HTML, not as
@@ -34,7 +34,7 @@ createInertiaApp({
     return page
   },
   setup({ el, App, props }) {
-    csrfToken = props.initialPage.props.csrfToken
+    setCsrfToken(props.initialPage.props.csrfToken)
     createRoot(el).render(createElement(App, props))
   },
   progress: { color: '#E67918', delay: 120 },

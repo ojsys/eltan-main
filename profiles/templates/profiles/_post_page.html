@@ -1,9 +1,0 @@
-{# A page of posts, and the "Show more" control for the next. Used by the feed and by its "Show more" fetch. #}
-{% for post in posts %}{% include 'profiles/_post.html' %}{% endfor %}
-{% if page.has_next %}
-<div class="fp-more" data-fp-more>
-    <a class="ep-btn ep-btn-ghost" href="?{% if scope == 'network' %}show=network&amp;{% endif %}page={{ page.next_page_number }}" data-fp-more-link="?{% if scope == 'network' %}show=network&amp;{% endif %}page={{ page.next_page_number }}&amp;partial=1"><span class="material-icons" aria-hidden="true">expand_more</span> Show more posts</a>
-</div>
-{% elif page.number > 1 %}
-<p class="fp-end">You're all caught up.</p>
-{% endif %}
