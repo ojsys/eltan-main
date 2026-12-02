@@ -15,7 +15,6 @@ from django.utils import timezone
 from . import emails
 from .forms import ReviewForm
 from .models import JournalSettings, ReviewAssignment, SubmissionFile
-from .views import journal_context
 
 
 def _get_assignment(token):

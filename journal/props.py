@@ -27,6 +27,7 @@ def chrome(request):
         'accepting': journal.is_accepting_submissions,
         'closedMessage': journal.closed_message,
         'isEditor': JournalRole.is_editor(request.user),
+        'isChief': JournalRole.is_chief(request.user),
         'signedIn': request.user.is_authenticated,
     }
 

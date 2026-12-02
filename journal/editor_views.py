@@ -49,7 +49,6 @@ from .models import (
     SubmissionFile,
     UndeliveredEmail,
 )
-from .views import journal_context
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +108,13 @@ def _conflicted_ids(user):
     return Submission.objects.filter(mine).values('pk')
 
 
+def _editor_page(request, component, props, title):
+    """An editorial office page (React: Journal/Editor/*). Always noindex."""
+    from .views import _page
+
+    return _page(request, component, props, title=title, noindex=True)
+
+
 @editor_required
 def dashboard(request):
     """The editorial queue, ordered by what is actually waiting on someone."""
@@ -144,17 +150,18 @@ def dashboard(request):
         ).count(),
     }
 
-    return render(request, 'journal/editor/dashboard.html', journal_context(
-        nav='editor',
-        submissions=queryset.annotate(
-            review_count=Count('review_assignments', filter=Q(
-                review_assignments__status=ReviewAssignment.SUBMITTED
-            )),
-        )[:100],
-        counts=counts,
-        status_filter=status_filter,
-        status_choices=Submission.STATUS_CHOICES,
-    ))
+    from . import editor_props as EP
+
+    rows = queryset.annotate(
+        review_count=Count('review_assignments', filter=Q(review_assignments__status=ReviewAssignment.SUBMITTED)),
+    )[:100]
+    return _editor_page(request, 'Journal/Editor/Dashboard', {
+        'submissions': [{**EP.manuscript(r), 'authors': r.author_list, 'reviews': r.review_count,
+                         'editor': EP._person(r.handling_editor)} for r in rows],
+        'counts': counts,
+        'filter': status_filter,
+        'statuses': [{'value': v, 'label': str(l)} for v, l in Submission.STATUS_CHOICES],
+    }, 'Editorial office')
 
 
 @editor_required
@@ -166,44 +173,15 @@ def submission(request, pk):
         .prefetch_related('authors', 'files', 'review_assignments', 'decisions'),
     )
 
-    return render(
-        request, 'journal/editor/submission.html',
-        _submission_context(submission_row, user=request.user),
-    )
+    return _workspace(request, submission_row)
 
 
-def _submission_context(submission_row, decision_form=None, user=None):
-    """The editor's view of one manuscript.
+def _workspace(request, submission_row, decision_form=None):
+    from . import editor_props as EP
 
-    One place, because the decision form re-renders this page when it fails
-    validation and two copies of the context drift apart.
-    """
-    return journal_context(
-        nav='editor',
-        submission=submission_row,
-        files_by_round=_files_by_round(submission_row),
-        assignments=submission_row.review_assignments.all(),
-        decisions=submission_row.decisions.select_related('editor'),
-        events=submission_row.events.select_related('actor'),
-        decision_form=decision_form or DecisionForm(submission=submission_row),
-        invite_form=ReviewerInviteForm(submission=submission_row),
-        editors=JournalRole.objects.filter(is_active=True).select_related('user'),
-        screening_reports=submission_row.screening_reports.select_related('screened_by'),
-        needs_screening=submission_row.status == Submission.SUBMITTED,
-        may_screen=_may_screen(submission_row),
-        is_screened=submission_row.is_screened,
-        proofs=submission_row.proofs.all(),
-        latest_proof=submission_row.latest_proof,
-        in_production=submission_row.status in Submission.PRODUCTION_STATUSES,
-        show_production=submission_row.status in (
-            Submission.PRODUCTION_STATUSES + [Submission.ACCEPTED]
-        ),
-        can_publish=(
-            submission_row.status in PUBLISHABLE_STATUSES and JournalRole.is_chief(user)
-        ),
-        article=getattr(submission_row, 'article', None),
-        undelivered=submission_row.undelivered_emails.filter(delivered_at__isnull=True),
-    )
+    form = decision_form or DecisionForm(submission=submission_row)
+    return _editor_page(request, 'Journal/Editor/Submission', EP.workspace(request, submission_row, form),
+                        f'{submission_row.manuscript_id} — editorial')
 
 
 def _files_by_round(submission_row):
@@ -302,12 +280,22 @@ def screen(request, pk):
                          'Returned to the author with your notes.')
         return redirect('journal:editor_submission', pk=pk)
 
-    return render(request, 'journal/editor/screen.html', journal_context(
-        submission=submission_row,
-        form=form,
-        files=submission_row.files_for_round(),
-        previous=submission_row.screening_reports.all(),
-    ))
+    from . import editor_props as EP
+
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        submission_row, heading='Administrative screening', submit='Record the screening',
+        action=reverse('journal:screen', args=[pk]),
+        intro=['This is the technical check, not a judgement on the work.',
+               'The anonymity check matters most: open the manuscript and confirm it does not identify its authors — '
+               'it is the only thing standing between an author’s name and the reviewer judging them.'],
+        parts=[{'form': form, 'columns': 1}],
+        side=[{'title': 'Files to check', 'links': [{'label': f.get_kind_display(), 'url': reverse('journal:submission_file', args=[f.pk])}
+                                                    for f in submission_row.files_for_round()],
+               'empty': 'No files were uploaded — this alone is grounds to return the manuscript.'},
+              {'title': 'Earlier screenings', 'items': [
+                  f"{'Passed' if r.passed else 'Returned'} · round {r.round} · {r.screened_at:%d %b %Y}"
+                  for r in submission_row.screening_reports.all()]}],
+    ), f'Screening — {submission_row.manuscript_id}')
 
 
 @editor_required
@@ -335,9 +323,15 @@ def upload_copyedit(request, pk):
         messages.success(request, 'Copyedited manuscript saved. You can now send a proof to the author.')
         return redirect('journal:editor_submission', pk=pk)
 
-    return render(request, 'journal/editor/copyedit.html', journal_context(
-        submission=submission_row, form=form,
-    ))
+    from . import editor_props as EP
+
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        submission_row, heading='Upload the copyedited manuscript', submit='Save',
+        action=reverse('journal:upload_copyedit', args=[pk]),
+        intro=['Kept on file as the production record. The author sees the typeset proof, which you send from the '
+               'manuscript page once the file is ready.'],
+        parts=[{'form': form, 'columns': 1}],
+    ), f'Copyediting — {submission_row.manuscript_id}')
 
 
 @editor_required
@@ -369,9 +363,18 @@ def send_proof(request, pk):
                      'The proof has been saved and sent to the author for approval.')
         return redirect('journal:editor_submission', pk=pk)
 
-    return render(request, 'journal/editor/proof.html', journal_context(
-        submission=submission_row, form=form, proofs=submission_row.proofs.all(),
-    ))
+    from . import editor_props as EP
+
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        submission_row, heading='Send a proof to the author', submit='Send the proof',
+        action=reverse('journal:send_proof', args=[pk]),
+        intro=['The author is emailed a link to download the proof and either approve it or list corrections.',
+               'Sending a new proof supersedes any earlier one still awaiting a response.'],
+        parts=[{'form': form, 'columns': 1}],
+        side=[{'title': 'Proof history', 'items': [
+            f'Version {p.version} — {p.get_status_display()}, sent {p.sent_at:%d %b %Y}' + (f': {p.corrections}' if p.corrections else '')
+            for p in submission_row.proofs.all()]}],
+    ), f'Send a proof — {submission_row.manuscript_id}')
 
 
 @chief_required
@@ -456,9 +459,15 @@ def invite_reviewer(request, pk):
             )
         return redirect('journal:editor_submission', pk=pk)
 
-    return render(request, 'journal/editor/invite_reviewer.html', journal_context(
-        submission=submission_row, form=form,
-    ))
+    from . import editor_props as EP
+
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        submission_row, heading='Invite a reviewer', submit='Send the invitation',
+        action=reverse('journal:invite_reviewer', args=[pk]),
+        intro=['The reviewer gets an email with a private link. They do not need an account, and they will only ever '
+               'see the anonymised manuscript — never the title page or the author list.'],
+        parts=[{'form': form}],
+    ), f'Invite a reviewer — {submission_row.manuscript_id}')
 
 
 def _find_user(email):
@@ -566,10 +575,7 @@ def record_decision(request, pk):
         return redirect('journal:editor_submission', pk=pk)
 
     messages.error(request, 'Please correct the decision form.')
-    return render(
-        request, 'journal/editor/submission.html',
-        _submission_context(submission_row, decision_form=form, user=request.user),
-    )
+    return _workspace(request, submission_row, decision_form=form)
 
 
 @editor_required
@@ -694,19 +700,27 @@ def publish(request, pk):
             messages.success(request, 'Saved. The article is not public until you tick "Publish now".')
         return redirect('journal:editor_submission', pk=pk)
 
-    return render(request, 'journal/editor/publish.html', journal_context(
-        submission=submission_row, form=form, formset=formset, article=article,
-    ))
+    from . import editor_props as EP
+
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        submission_row, heading='Edit the published article' if was_published else 'Publish this article', submit='Save',
+        action=reverse('journal:publish', args=[pk]),
+        intro=['The metadata is pre-filled from the manuscript. Upload the typeset PDF, set the pages and the issue, '
+               'then tick "Publish now" when it should become public — the author is emailed as soon as it does.'],
+        parts=[{'form': form, 'title': 'Article'},
+               {'formset': formset, 'title': 'Authors as they should be credited', 'itemLabel': 'Author'}],
+    ), f'Publish — {submission_row.manuscript_id}')
 
 
 # ------------------------------------------------------------------ issues
 
 @editor_required
 def issue_list(request):
-    return render(request, 'journal/editor/issues.html', journal_context(
-        issues=Issue.objects.annotate(article_count=Count('articles')),
-        form=IssueForm(),
-    ))
+    return _editor_page(request, 'Journal/Editor/Issues', {
+        'issues': [{'label': i.label, 'title': i.title, 'articles': i.article_count, 'published': i.is_published,
+                    'url': reverse('journal:issue_edit', args=[i.pk])}
+                   for i in Issue.objects.annotate(article_count=Count('articles'))],
+    }, 'Issues')
 
 
 @editor_required
@@ -716,7 +730,7 @@ def issue_create(request):
         issue = form.save()
         messages.success(request, f'{issue.label} created.')
         return redirect('journal:editor_issues')
-    return render(request, 'journal/editor/issue_form.html', journal_context(form=form))
+    return _issue_page(request, form)
 
 
 @editor_required
@@ -732,10 +746,42 @@ def issue_edit(request, pk):
         else:
             messages.success(request, f'{issue.label} updated.')
         return redirect('journal:issue_edit', pk=issue.pk)
-    return render(request, 'journal/editor/issue_form.html', journal_context(
-        form=form, issue=issue,
-        articles=issue.articles.select_related('section').prefetch_related('authors'),
-    ))
+    return _issue_page(request, form, issue)
+
+
+def _issue_page(request, form, issue=None):
+    """Create or edit an issue, with its booklet and article order (React: Journal/Editor/Issue)."""
+    from frontend.forms import form_schema
+
+    props = {
+        'form': form_schema(form),
+        'action': reverse('journal:issue_edit', args=[issue.pk]) if issue else reverse('journal:issue_create'),
+        'issue': None,
+    }
+    if issue:
+        props['issue'] = {
+            'label': issue.label,
+            'published': issue.is_published,
+            'autoPaginate': issue.paginate_automatically,
+            'hasCover': bool(issue.cover_image),
+            'booklet': {
+                'stale': issue.booklet_is_stale, 'public': issue.booklet_is_public, 'builtAt': issue.booklet_built_at,
+                'note': issue.booklet_note, 'downloads': issue.booklet_download_count,
+                'previewUrl': reverse('journal:issue_booklet_preview', args=[issue.pk]),
+            } if issue.booklet else None,
+            'urls': {
+                'build': reverse('journal:issue_build_booklet', args=[issue.pk]),
+                'visibility': reverse('journal:issue_booklet_visibility', args=[issue.pk]),
+                'delete': reverse('journal:issue_delete_booklet', args=[issue.pk]),
+                'order': reverse('journal:issue_order', args=[issue.pk]),
+            },
+            'articles': [{
+                'id': a.pk, 'title': a.title, 'order': a.issue_order or index, 'section': a.section.name if a.section_id else '',
+                'authors': a.author_list, 'pages': a.page_range or '', 'published': a.is_published,
+                'ownPages': bool(a.pdf and not a.body_html), 'typesetNote': a.typeset_note,
+            } for index, a in enumerate(issue.articles.select_related('section').prefetch_related('authors'), start=1)],
+        }
+    return _editor_page(request, 'Journal/Editor/Issue', props, f'Edit {issue.label}' if issue else 'Create an issue')
 
 
 @editor_required
@@ -1022,30 +1068,46 @@ def portal(request):
     query = request.GET.copy()
     query.pop('page', None)
 
-    return render(request, 'journal/editor/portal.html', journal_context(
-        nav='portal',
-        lanes=_action_lanes(submissions),
-        decisions=page,
-        page_obj=page,
-        querystring=query.urlencode(),
-        filters=filters,
-        decision_choices=EditorialDecision.DECISION_CHOICES,
-        sections=Section.objects.all(),
-        editors=JournalRole.objects.filter(is_active=True).select_related('user'),
-        statistics=statistics,
-        events=SubmissionEvent.objects.select_related('submission', 'actor')
-                                      .exclude(submission__in=conflicted)
-                                      .order_by('-created_at')[:30],
-        issues=Issue.objects.all()[:8],
-        my_role=JournalRole.describe(request.user),
-        is_site_admin=JournalRole.is_site_admin(request.user),
-        totals={
+    from . import editor_props as EP
+
+    lanes = _action_lanes(submissions)
+    return _editor_page(request, 'Journal/Editor/Portal', {
+        'role': JournalRole.describe(request.user) or '',
+        'isSiteAdmin': JournalRole.is_site_admin(request.user),
+        'totals': {
             'submissions': submissions.count(),
             'open': submissions.in_progress().count(),
             'published': Article.objects.filter(is_published=True).count(),
             'sections': Section.objects.filter(is_active=True).count(),
         },
-    ))
+        'lanes': [{'key': lane['key'], 'title': lane['title'], 'blurb': lane['blurb'], 'tone': lane['tone'],
+                   'count': lane['count'],
+                   'rows': [{**EP.manuscript(r), 'editor': EP._person(r.handling_editor)} for r in lane['rows']]}
+                  for lane in lanes],
+        'decisions': [{'manuscript': EP.manuscript(d.submission), 'decision': d.get_decision_display(),
+                       'decisionKey': d.decision, 'round': d.round, 'at': d.decided_at, 'editor': EP._person(d.editor)}
+                      for d in page.object_list],
+        'pagination': {'page': page.number, 'pages': page.paginator.num_pages},
+        'filters': filters,
+        'choices': {
+            'decision': [{'value': v, 'label': str(l)} for v, l in EditorialDecision.DECISION_CHOICES],
+            'section': [{'value': sec.slug, 'label': sec.name} for sec in Section.objects.all()],
+            'editor': [{'value': str(r.user_id), 'label': EP._person(r.user)}
+                       for r in JournalRole.objects.filter(is_active=True).select_related('user')],
+        },
+        'statistics': {
+            'total': statistics['total'], 'accepted': statistics['accepted'], 'settled': statistics['settled'],
+            'acceptanceRate': statistics['acceptance_rate'], 'medianDays': statistics['median_days'],
+            'byDecision': statistics['by_decision'],
+        },
+        'events': [{'event': e.event, 'at': e.created_at, 'actor': EP._person(e.actor),
+                    'manuscriptId': e.submission.manuscript_id,
+                    'url': reverse('journal:editor_submission', args=[e.submission_id])}
+                   for e in SubmissionEvent.objects.select_related('submission', 'actor')
+                   .exclude(submission__in=conflicted).order_by('-created_at')[:30]],
+        'issues': [{'label': i.label, 'published': i.is_published, 'url': reverse('journal:issue_edit', args=[i.pk])}
+                   for i in Issue.objects.all()[:8]],
+    }, 'Editorial portal')
 
 
 # ------------------------------------------------------ articles loaded by hand
@@ -1101,18 +1163,27 @@ def article_list(request):
             | Q(authors__last_name__icontains=search)
         ).distinct()
 
-    return render(request, 'journal/editor/articles.html', journal_context(
-        nav='editor',
-        articles=articles.order_by('-published_at', '-created_at')[:200],
-        counts={
+    return _editor_page(request, 'Journal/Editor/Articles', {
+        'articles': [{
+            'title': a.title, 'authors': a.author_list, 'publishedAt': a.published_at,
+            'section': a.section.name if a.section_id else '',
+            'issue': a.issue.label if a.issue_id else ('Online first' if a.is_published else ''),
+            'pages': a.page_range or '', 'reviewedHere': a.was_reviewed_here, 'published': a.is_published,
+            'url': reverse('journal:article_edit', args=[a.pk]),
+            # A staged article generated from a document goes back to the page it came from.
+            'checkUrl': reverse('journal:article_generated', args=[a.pk]) if not a.is_published and a.source_file else None,
+            'viewUrl': a.get_absolute_url() if a.is_published else None,
+            'galleyUrl': None if a.is_published else reverse('journal:article_galley', args=[a.pk]),
+        } for a in articles.order_by('-published_at', '-created_at')[:200]],
+        'counts': {
             'all': Article.objects.count(),
             'published': Article.objects.filter(is_published=True).count(),
             'draft': Article.objects.filter(is_published=False).count(),
             'direct': Article.objects.filter(submission__isnull=True).count(),
         },
-        view=view,
-        search=search,
-    ))
+        'view': view,
+        'search': search,
+    }, 'Articles')
 
 
 @chief_required
@@ -1163,9 +1234,7 @@ def article_create(request):
             )
         return redirect('journal:editor_articles')
 
-    return render(request, 'journal/editor/article_form.html', journal_context(
-        nav='editor', form=form, formset=formset, article=None,
-    ))
+    return _article_form_page(request, form, formset, None)
 
 
 def _announce_published(request, article):
@@ -1223,9 +1292,46 @@ def article_edit(request, pk):
             messages.success(request, 'Saved.')
         return redirect('journal:editor_articles')
 
-    return render(request, 'journal/editor/article_form.html', journal_context(
-        nav='editor', form=form, formset=formset, article=article,
-    ))
+    return _article_form_page(request, form, formset, article)
+
+
+def _article_form_page(request, form, formset, article):
+    """Enter an article by hand, or correct one already in the record."""
+    from . import editor_props as EP
+
+    notices, side = [], []
+    if not article:
+        notices.append({'tone': 'warn', 'title': 'This bypasses peer review.', 'body':
+                        'Nothing here is screened, sent to a reviewer or decided on — the article goes into the published '
+                        'record as it stands, and your name is recorded against it. Use it for papers reviewed elsewhere, '
+                        'invited pieces, and the back catalogue. A paper still to be reviewed belongs in the manuscript queue.'})
+    elif article.submission_id:
+        notices.append({'tone': 'info', 'title': f'Published from {article.submission.manuscript_id}', 'body':
+                        'The manuscript carries the review history. Changing the title or authors here does not change it.',
+                        'url': reverse('journal:editor_submission', args=[article.submission_id])})
+    elif article.added_by_id:
+        notices.append({'tone': 'info', 'title': 'Loaded by hand', 'body':
+                        f'By {article.added_by.get_full_name() or article.added_by.email} on {article.created_at:%d %b %Y}. '
+                        'This article has no review history in the system.'})
+    if article:
+        side.append({'title': 'The galley readers download', 'items': [
+            'Typeset in the JELTAN template' if article.is_typeset else 'Not typeset — the supplied file is served as it is',
+            *([f'Last run: {article.typeset_note}'] if article.typeset_note else []),
+            *([f'Source: {article.source_file.name.replace("journal/sources/", "")}'] if article.source_file else []),
+            'Full text on the page: ' + ('yes, read from the Word manuscript' if article.has_full_text else 'no — the PDF is the only full text'),
+        ], 'links': [{'label': 'Open the galley', 'url': reverse('journal:article_galley', args=[article.pk])}] if article.pdf else [],
+            'post': {'label': 'Generate the galley again', 'url': reverse('journal:article_retypeset', args=[article.pk])}
+            if article.source_file or article.pdf else None,
+            'text': 'The galley prints the title, byline and front matter, so it is generated again whenever you save this form.'})
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        None, eyebrow='Editorial', heading='Edit article' if article else 'Publish an article', submit='Save',
+        action=reverse('journal:article_edit', args=[article.pk]) if article else request.get_full_path(),
+        intro=['Corrections to the published record — metadata, PDF, authors and issue placement.'] if article
+        else ['For a paper that has already been reviewed and is ready to typeset.'],
+        parts=[{'form': form}, {'formset': formset, 'title': 'Authors', 'itemLabel': 'Author'}],
+        notices=notices, side=side, back=reverse('journal:editor_articles'),
+        alternate=None if article else {'label': 'Save and add another', 'name': 'save_and_add'},
+    ), 'Edit article' if article else 'Publish an article')
 
 
 # ------------------------------------------------------------- bulk import
@@ -1301,9 +1407,25 @@ def article_import(request):
             )
         return redirect('journal:article_import_review', batch=batch)
 
-    return render(request, 'journal/editor/article_import.html', journal_context(
-        nav='editor', form=form,
-    ))
+    from . import editor_props as EP
+
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        None, eyebrow='Editorial', heading='Import articles', submit='Upload and read the files',
+        action=reverse('journal:article_import'), back=reverse('journal:editor_articles'),
+        intro=['A folder of ready-to-publish papers, in one go.'],
+        notices=[{'tone': 'warn', 'title': 'This bypasses peer review.', 'body':
+                  'Every file becomes an article in the published record, with your name against it. Nothing goes public '
+                  'in this step — you check each one on the next screen first.'}],
+        parts=[{'form': form, 'columns': 1}],
+        side=[{'title': 'What happens next', 'items': [
+            'Each file is read for its title, byline, abstract and keywords.',
+            'One staged article is created per file — none of them public.',
+            'You get a screen listing all of them, with what was found in each, to correct where the reading went wrong.',
+            'Tick the ones to publish. Anything you leave unticked stays staged until you come back to it.']},
+              {'title': 'On reading the files', 'text':
+               'A paper is laid out for a human eye, so what comes back is a good guess and no more — a scanned PDF with no '
+               'text layer yields nothing but its filename. An article with no byline cannot be ticked to publish at all.'}],
+    ), 'Import articles')
 
 
 def _publication_datetime(date):
@@ -1384,16 +1506,25 @@ def article_import_review(request, batch):
             return redirect('journal:article_import_review', batch=batch)
         return redirect('journal:editor_articles')
 
-    return render(request, 'journal/editor/article_import_review.html', journal_context(
-        nav='editor',
-        formset=formset,
-        batch=batch,
-        rows=list(zip(formset.forms, articles)),
-        staged=articles.filter(is_published=False).count(),
-        live=articles.filter(is_published=True).count(),
-        non_pdf=[article for article in articles if not article.galley_is_pdf],
-    ))
+    from . import editor_props as EP
 
+    staged = articles.filter(is_published=False).count()
+    live = articles.filter(is_published=True).count()
+    headers = [{
+        'title': f'{n}. {(a.source_filename or a.galley_filename or "")[:70]}',
+        'meta': ('Word manuscript — typeset in full' if a.source_extension == '.docx' else 'PDF — cover page only')
+        + (' · Public' if a.is_published else ' · Staged'),
+        'url': reverse('journal:article_edit', args=[a.pk]),
+    } for n, a in enumerate(articles, start=1)]
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        None, eyebrow='Editorial · import', heading='Check before publishing', submit='Save this batch',
+        action=reverse('journal:article_import_review', args=[batch]), back=reverse('journal:editor_articles'),
+        intro=[f'{len(headers)} article{"s" if len(headers) != 1 else ""} in this batch — {staged} staged, {live} already public. '
+               'What is shown was read out of the files, so read it back before you tick anything.',
+               'Saving generates each article’s galley in the JELTAN template — so make the titles and bylines right '
+               'first, because that is what gets printed on them.'],
+        parts=[{'formset': formset, 'itemLabel': 'Article', 'rowHeaders': headers, 'fixedRows': True}],
+    ), 'Check before publishing')
 
 @chief_required
 def article_retypeset(request, pk):
@@ -1477,9 +1608,25 @@ def article_from_document(request):
         )
         return redirect('journal:article_generated', pk=article.pk)
 
-    return render(request, 'journal/editor/article_from_document.html', journal_context(
-        nav='editor', form=form,
-    ))
+    from . import editor_props as EP
+
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        None, eyebrow='Editorial', heading='Generate from a document', submit='Generate the article',
+        action=reverse('journal:article_from_document'), back=reverse('journal:editor_articles'),
+        intro=['Give it the manuscript. The title, authors, abstract, keywords and every section are read out of the file '
+               'and set in the JELTAN template.'],
+        notices=[{'tone': 'warn', 'title': 'This bypasses peer review.', 'body':
+                  'The article goes into the published record with your name against it. Nothing becomes public in this '
+                  'step — you read the generated article back first.'}],
+        parts=[{'form': form, 'columns': 1}],
+        side=[{'title': 'What is read out of a Word file', 'items': [
+            'Title — from the title style or the first line', 'Authors — from the byline under the title',
+            'Abstract — from the Abstract heading to Keywords or the introduction', 'Keywords — from the keywords line',
+            'Sections — headings, paragraphs, lists, tables, quotes and figures', 'References — a hanging-indent list']},
+              {'title': 'Where it needs your eye', 'text':
+               'Headings written in Word’s heading styles, in bold, or numbered are all found; one that is none of those '
+               'is read as an ordinary paragraph. The next screen lists every section that was detected.'}],
+    ), 'Generate from a document')
 
 
 @chief_required
@@ -1523,13 +1670,42 @@ def article_generated(request, pk):
         messages.success(request, 'Saved. It stays out of public view until you publish it.')
         return redirect('journal:article_generated', pk=pk)
 
-    return render(request, 'journal/editor/article_generated.html', journal_context(
-        nav='editor',
-        article=article,
-        form=form,
-        outline=typeset.outline_of(article.body_html),
-    ))
+    from . import editor_props as EP
 
+    outline = typeset.outline_of(article.body_html)
+    if article.has_full_text:
+        preview = {'title': 'The article as it will read', 'intro': 'Typeset from the manuscript. This is the full text '
+                   'readers see on the article page, and what the PDF galley prints.', 'html': article.body_html}
+    elif article.source_extension == '.pdf':
+        preview = {'title': 'No full text was read', 'intro': 'This is a PDF, so its own pages are kept as they are and a '
+                   'JELTAN cover page goes in front of them. Only a Word manuscript can be typeset into the template in full.', 'html': ''}
+    else:
+        preview = {'title': 'No full text was read', 'intro': 'The document’s text could not be read. The galley falls back to '
+                   'the file as supplied, and the details above need typing in.', 'html': ''}
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        None, eyebrow='Editorial · generated', heading='Check before publishing', submit='Save as draft',
+        action=reverse('journal:article_generated', args=[article.pk]), back=reverse('journal:editor_articles'),
+        intro=[f'Read out of {article.source_filename}. ' + ('It is public.' if article.is_published else 'Staged — not public.'),
+               'Correct anything the file got wrong. Saving sets the galley again, so what you write here is what gets printed on it.'],
+        notices=[{'tone': 'info', 'title': 'Last typesetting', 'body': article.typeset_note}] if article.typeset_note else [],
+        parts=[{'form': form, 'columns': 1}],
+        preview=preview,
+        # Publishing is a button here, not a tickbox, so the choice sits next to the action.
+        alternate={'label': 'Save and keep it public' if article.is_published else 'Publish this article', 'name': 'publish'},
+        side=[{'title': 'Byline', 'items': [a.full_name + (f' — {a.affiliation}' if a.affiliation else '') for a in article.authors.all()],
+               'text': 'Affiliations and ORCIDs are added on the full edit page.' if article.authors.exists()
+               else 'No byline was found in the document. Add it in the Authors field — an article cannot be published without one.'},
+              {'title': 'If it is not right', 'text': 'Saving keeps it staged, so you can come back to this page from Articles and finish later.',
+               'post': {'label': 'Discard it and its file', 'url': reverse('journal:article_generated', args=[article.pk]),
+                        'data': {'discard': '1'}, 'confirm': 'Delete this article and its uploaded file?', 'danger': True}},
+              {'title': 'Sections found', 'items': [h['text'] for h in outline],
+               'text': f'{len(outline)} heading{"s" if len(outline) != 1 else ""} detected. If a section is missing here, it was '
+                       'written without a heading style, bold or a number.' if outline else 'No headings were detected.'},
+              {'title': 'Links', 'links': ([{'label': 'The galley (PDF)', 'url': reverse('journal:article_galley', args=[article.pk])}]
+                                           if article.pdf else [])
+               + [{'label': 'Full edit', 'url': reverse('journal:article_edit', args=[article.pk])},
+                  {'label': 'Another document', 'url': reverse('journal:article_from_document')}]}],
+    ) | {'outline': outline}, 'Check before publishing')
 
 @chief_required
 def article_galley(request, pk):

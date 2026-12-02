@@ -41,13 +41,6 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 
-def journal_context(**extra):
-    """Context every JELTAN page needs."""
-    context = {'journal': JournalSettings.load()}
-    context.update(extra)
-    return context
-
-
 # ---------------------------------------------------------------- public
 
 def _page(request, component, props, *, title, description='', head_template=None, head_context=None, **kwargs):

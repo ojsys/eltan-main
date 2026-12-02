@@ -1492,7 +1492,7 @@ class PortalTests(JournalTestCase):
         self.make_submission(status=Submission.EDITORIAL_SCREENING)
         self.client.force_login(self.editor_user)
 
-        lanes = {lane['key']: lane for lane in self.client.get(self.url()).context['lanes']}
+        lanes = {lane['key']: lane for lane in self.client.get(self.url()).inertia['props']['lanes']}
 
         self.assertEqual(lanes['screening']['count'], 1)
         self.assertEqual(lanes['decision']['count'], 1)
@@ -1505,7 +1505,7 @@ class PortalTests(JournalTestCase):
         submission = self.make_submission(status=Submission.MAJOR_REVISION)
         self.client.force_login(self.editor_user)
 
-        lanes = {lane['key']: lane for lane in self.client.get(self.url()).context['lanes']}
+        lanes = {lane['key']: lane for lane in self.client.get(self.url()).inertia['props']['lanes']}
         self.assertEqual(lanes['screening']['count'], 0)
         self.assertEqual(lanes['decision']['count'], 0)
         self.assertEqual(lanes['overdue']['count'], 0)
@@ -1513,7 +1513,7 @@ class PortalTests(JournalTestCase):
 
         submission.handling_editor = self.editor_user
         submission.save(update_fields=['handling_editor'])
-        lanes = {lane['key']: lane for lane in self.client.get(self.url()).context['lanes']}
+        lanes = {lane['key']: lane for lane in self.client.get(self.url()).inertia['props']['lanes']}
         self.assertEqual(sum(lane['count'] for lane in lanes.values()), 0)
 
     def test_the_decision_log_can_be_filtered(self):
@@ -1528,10 +1528,10 @@ class PortalTests(JournalTestCase):
         self.client.force_login(self.editor_user)
 
         response = self.client.get(self.url(decision=EditorialDecision.ACCEPT))
-        rows = list(response.context['decisions'])
+        rows = response.inertia['props']['decisions']
 
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0].submission_id, first.pk)
+        self.assertEqual(rows[0]['manuscript']['id'], first.pk)
 
     def test_the_acceptance_rate_counts_only_settled_papers(self):
         accepted = self.make_submission(status=Submission.UNDER_REVIEW)
@@ -1545,18 +1545,18 @@ class PortalTests(JournalTestCase):
         )
         self.client.force_login(self.editor_user)
 
-        statistics = self.client.get(self.url()).context['statistics']
+        statistics = self.client.get(self.url()).inertia['props']['statistics']
 
         self.assertEqual(statistics['settled'], 2)
-        self.assertEqual(statistics['acceptance_rate'], 50)
+        self.assertEqual(statistics['acceptanceRate'], 50)
 
     def test_the_portal_survives_an_empty_journal(self):
         self.client.force_login(self.editor_user)
         response = self.client.get(self.url())
 
         self.assertEqual(response.status_code, 200)
-        self.assertIsNone(response.context['statistics']['acceptance_rate'])
-        self.assertIsNone(response.context['statistics']['median_days'])
+        self.assertIsNone(response.inertia['props']['statistics']['acceptanceRate'])
+        self.assertIsNone(response.inertia['props']['statistics']['medianDays'])
 
 
 class AdminAccessTests(TestCase):
@@ -1838,8 +1838,8 @@ class ArticleEditingTests(JournalTestCase):
 
         response = self.client.get(reverse('journal:editor_articles') + '?show=direct')
 
-        self.assertEqual(len(response.context['articles']), 1)
-        self.assertEqual(response.context['counts']['direct'], 1)
+        self.assertEqual(len(response.inertia['props']['articles']), 1)
+        self.assertEqual(response.inertia['props']['counts']['direct'], 1)
 
     def test_editing_one_author_does_not_scramble_the_byline(self):
         """The byline is the article's credit — a page-number fix must not reorder it."""
@@ -2880,7 +2880,7 @@ class GenerateFromDocumentTests(JournalTestCase):
 
         response = self.client.get(reverse('journal:article_generated', args=[article.pk]))
 
-        outline = [heading['text'] for heading in response.context['outline']]
+        outline = [heading['text'] for heading in response.inertia['props']['outline']]
         self.assertEqual(response.status_code, 200)
         self.assertIn('Introduction', outline)
         self.assertIn('Method', outline)
@@ -2898,7 +2898,7 @@ class GenerateFromDocumentTests(JournalTestCase):
 
         response = self.client.get(reverse('journal:article_generated', args=[article.pk]))
 
-        self.assertEqual(response.context['outline'], [])
+        self.assertEqual(response.inertia['props']['outline'], [])
         self.assertContains(response, 'No headings were detected')
 
     def test_corrections_reach_both_the_record_and_the_galley(self):
@@ -3047,9 +3047,9 @@ class StagedArticleTests(JournalTestCase):
         )
 
         # The control has to be on the page, and it has to say what it does.
-        self.assertContains(response, 'name="publish"')
-        self.assertContains(response, 'Publish this article')
-        self.assertContains(response, 'Save as draft')
+        props = response.inertia['props']
+        self.assertEqual(props['alternate'], {'label': 'Publish this article', 'name': 'publish'})
+        self.assertEqual(props['submit'], 'Save as draft')
 
     def test_publishing_is_the_button_not_a_tickbox(self):
         response = self.client.post(
@@ -3080,8 +3080,9 @@ class StagedArticleTests(JournalTestCase):
         )
 
         listing = self.client.get(reverse('journal:editor_articles') + '?show=draft')
-        self.assertContains(
-            listing, reverse('journal:article_generated', args=[self.article.pk]),
+        self.assertIn(
+            reverse('journal:article_generated', args=[self.article.pk]),
+            [row['checkUrl'] for row in listing.inertia['props']['articles']],
         )
 
         self.client.post(
@@ -3923,7 +3924,7 @@ class BookletViewTests(BookletTestCase):
         self.issue.refresh_from_db()
         self.assertTrue(self.issue.booklet_is_public)
         page = self.client.get(reverse('journal:issue_edit', args=[self.issue.pk]))
-        self.assertContains(page, 'Hide from readers')
+        self.assertTrue(page.inertia['props']['issue']['booklet']['public'])
 
         self.client.post(url, {'public': '0'})
         self.issue.refresh_from_db()
@@ -3956,7 +3957,7 @@ class BookletViewTests(BookletTestCase):
         self.assertIsNone(self.issue.booklet_built_at)
         self.assertFalse(os.path.exists(stored))
         page = self.client.get(reverse('journal:issue_edit', args=[self.issue.pk]))
-        self.assertContains(page, 'Build booklet')
+        self.assertIsNone(page.inertia['props']['issue']['booklet'])
 
     def test_an_author_cannot_show_or_delete_a_booklet(self):
         from journal import booklet
@@ -4022,10 +4023,10 @@ class BookletViewTests(BookletTestCase):
         self.add_article('Task repetition and oral fluency', typeset_it=False)
         self.client.force_login(self.editor_user)
 
-        page = self.client.get(reverse('journal:issue_edit', args=[self.issue.pk]))
-        self.assertContains(page, 'Build booklet')
-        self.assertContains(page, 'Save order')
-        self.assertContains(page, 'a JELTAN cover is generated')
+        issue = self.client.get(reverse('journal:issue_edit', args=[self.issue.pk])).inertia['props']['issue']
+        self.assertEqual(issue['urls']['build'], reverse('journal:issue_build_booklet', args=[self.issue.pk]))
+        self.assertEqual(len(issue['articles']), 1)
+        self.assertFalse(issue['hasCover'])
 
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
@@ -4136,7 +4137,7 @@ class ReviewConfidentialityTests(JournalTestCase):
         self.assertEqual(self.client.post(reverse('journal:remind_reviewer', args=[report.pk])).status_code, 403)
 
         queue = self.client.get(reverse('journal:editor_dashboard'), {'status': 'all'})
-        self.assertNotIn(submission, list(queue.context['submissions']))
+        self.assertNotIn(submission.pk, [row['id'] for row in queue.inertia['props']['submissions']])
         portal = self.client.get(reverse('journal:editor_portal'))
         self.assertNotContains(portal, submission.manuscript_id)
 
@@ -4298,7 +4299,7 @@ class EmailDeliveryTests(JournalTestCase):
         self.assertContains(page, 'the email to the author failed (SMTP connection refused)')
         failure = submission.undelivered_emails.get()
         self.assertEqual(failure.kind, UndeliveredEmail.DECISION)
-        self.assertContains(page, 'Emails the author did not receive')
+        self.assertEqual([f['kind'] for f in page.inertia['props']['undelivered']], [failure.get_kind_display()])
         self.assertTrue(submission.events.filter(is_public=False, event__contains='not delivered').exists())
 
     def test_resend_delivers_it_and_clears_the_warning(self):
