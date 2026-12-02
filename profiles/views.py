@@ -328,7 +328,14 @@ def privacy(request):
             'Your profile has been unpublished in the meantime.',
         )
         return redirect('profiles:privacy')
-    return render(request, 'profiles/privacy.html', {'profile': profile, 'form': form, 'pending': pending})
+    return render_page(request, 'Profiles/Privacy', {
+        'errors': form_errors(form),
+        'published': profile.is_published,
+        'profileUrl': profile.get_absolute_url(),
+        'pending': pending.created_at if pending else None,
+        'confirmLabel': str(form.fields['confirm'].label),
+        'reason': request.POST.get('reason', ''),
+    }, title='Privacy and account', noindex=True)
 
 
 # --- connections (PR-6) ------------------------------------------------------------
@@ -593,9 +600,22 @@ def report(request, kind, pk):
         else:
             messages.success(request, 'Thank you. An ELTAN admin will review your report.')
         return redirect(_safe_next(request, back))
-    return render(request, 'profiles/report.html', {
-        'form': form, 'kind': kind, 'target': target, 'next': request.GET.get('next', ''),
-    })
+    from .models import Report
+
+    next_url = request.GET.get('next', '')
+    if kind == 'profile':
+        what, excerpt = f"{target.full_name}'s profile", ''
+    else:
+        what, excerpt = ('a comment' if kind == 'comment' else 'a post'), target.text[:300]
+    return render_page(request, 'Profiles/Report', {
+        'errors': form_errors(form),
+        'what': what,
+        'excerpt': excerpt,
+        'reasons': [{'value': value, 'label': label} for value, label in Report.REASON_CHOICES],
+        'values': {'reason': request.POST.get('reason', ''), 'details': request.POST.get('details', '')},
+        'next': next_url,
+        'cancelUrl': _safe_next(request, back),
+    }, title='Report', noindex=True)
 
 
 # --- notifications (PR-10) ------------------------------------------------------------
