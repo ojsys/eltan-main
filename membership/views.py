@@ -1803,10 +1803,27 @@ def my_conferences(request):
         .select_related('conference')
     )
 
-    context = {
-        'registrations': registrations,
-    }
-    return render(request, 'membership/my_conferences.html', context)
+    from frontend import serializers as ser
+    from frontend.inertia import render_page
+
+    def row(r):
+        c = r.conference
+        return {
+            'id': r.pk,
+            'title': c.title, 'start': c.start_date, 'end': c.end_date, 'venue': c.venue,
+            'image': ser.media_url(c.image),
+            'paymentStatus': r.payment_status, 'ticket': r.ticket_id or '',
+            'certificate': 'ready' if r.certificate_available else ('unpaid' if r.payment_status != 'completed' else 'pending'),
+            'certificateName': r.participant_name if r.certificate_available else '',
+            'certificateUrl': reverse('conference_certificate', args=[r.pk]) if r.certificate_available else None,
+            'detailUrl': reverse('conference_registration_detail', args=[r.pk]),
+        }
+
+    return render_page(request, 'Member/Conferences', {
+        'registrations': [row(r) for r in registrations.order_by('-conference__start_date')],
+        'conferencesUrl': reverse('conference_list'),
+        'lookupUrl': reverse('certificate_lookup'),
+    }, title='My conferences')
 
 
 # ---------------------------------------------------------------------------
@@ -2196,9 +2213,7 @@ def register_for_conference(request, conference_id):
 
 @login_required
 def user_conferences(request):
-    conferences = EltanConference.objects.all()
-    user_conferences = EltanConferenceRegistration.objects.filter(user=request.user)
-    return render(request, 'membership/my_conferences.html', {'user_conferences': user_conferences, 'conferences': conferences})
+    return redirect('my_conferences')
     
     
 ###### Conference Page
@@ -2290,20 +2305,43 @@ def my_cpds(request):
 # ----------- User Update Views -------------------
 @login_required
 def profile_update(request):
+    """Contact details and photo (React: Member/ProfileUpdate)."""
+    from frontend.inertia import form_errors, render_page
+
+    profile = request.user.memberprofile
     if request.method == 'POST':
-        form = MemberProfileUpdateForm(request.POST, request.FILES, instance=request.user.memberprofile)
+        form = MemberProfileUpdateForm(request.POST, request.FILES, instance=profile)
         if form.is_valid():
             form.save()
-            return redirect('profile_update_success')
+            messages.success(request, 'Your details are saved.')
+            return redirect('dash')
     else:
-        form = MemberProfileUpdateForm(instance=request.user.memberprofile)
-    context = {'form': form}
-    return render(request,'membership/update_profile.html', context)
+        form = MemberProfileUpdateForm(instance=profile)
+
+    def choices(field):
+        # The model's choices start with a "Select …" placeholder; the page has its own.
+        return [{'value': value, 'label': label} for value, label in form.fields[field].choices
+                if value and str(value).lower() != 'select']
+
+    fields = ('gender', 'phone_number', 'address', 'city', 'state', 'zip_code', 'country', 'date_of_birth')
+    if form.is_bound:
+        values = {name: request.POST.get(name, '') for name in fields}
+    else:
+        values = {name: getattr(profile, name) or '' for name in fields}
+    return render_page(request, 'Member/ProfileUpdate', {
+        'errors': form_errors(form),
+        'values': values,
+        'photo': profile.profile_pic.url if profile.profile_pic else None,
+        'genders': choices('gender'),
+        'states': choices('state'),
+        'eprofileUrl': reverse('profiles:edit'),
+    }, title='Update your details')
 
 
 @login_required
 def profile_update_success(request):
-    return render(request,'membership/profile_update_success.html')
+    # Saving now returns to the dashboard with a confirmation; old links land there too.
+    return redirect('dash')
 
 # ----------- Download Certificate Views -------------------
 @login_required
@@ -2432,13 +2470,32 @@ def list_certificates(request):
     # Identify ELTAN years the user has not subscribed to
     missing_eltan_years = [y for y in year_range if y.eltan_year not in user_years]
 
-    context = {
-        'current_subscription': current_subscription,
-        'past_subscriptions': past_subscriptions,
-        'missing_eltan_years': missing_eltan_years,
-    }
+    from frontend.inertia import render_page
 
-    return render(request, 'membership/list_certificates.html', context)
+    def row(sub):
+        if sub.can_download_certificate:
+            state, url = 'download', reverse('generate_certificate', args=[sub.pk])
+        elif sub.payment_status == 'paid' and sub.certificate_status == 'pending':
+            state, url = 'pending', None
+        elif sub.payment_status == 'paid' and sub.certificate_status == 'rejected':
+            state, url = 'rejected', None
+        elif sub.payment_status == 'paid':
+            state, url = 'unavailable', None
+        else:
+            state, url = 'pay', reverse('complete_subscription_payment', args=[sub.pk])
+        return {
+            'id': sub.pk, 'year': sub.eltan_year, 'type': sub.membership_type,
+            'start': sub.start_date, 'end': sub.end_date, 'chapter': sub.state_chapter or '',
+            'paymentStatus': sub.payment_status, 'state': state, 'url': url,
+        }
+
+    return render_page(request, 'Member/Certificates', {
+        'current': row(current_subscription) if current_subscription else None,
+        'past': [row(sub) for sub in past_subscriptions],
+        'missingYears': [{'year': y.eltan_year, 'url': reverse('subscribe_past_year', args=[y.eltan_year])}
+                         for y in missing_eltan_years],
+        'subscribeUrl': reverse('subscribe'),
+    }, title='My certificates')
 
     
 

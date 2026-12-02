@@ -36,7 +36,7 @@ function Logo({ site, light }) {
       />
       <span className="leading-none">
         <span className={cx('block text-lg font-extrabold tracking-tight', light ? 'text-white' : 'text-ink')}>{site.name}</span>
-        <span className={cx('hidden text-[0.68rem] font-medium tracking-wide sm:block', light ? 'text-stone-400' : 'text-stone-500')}>
+        <span className={cx('hidden text-[0.68rem] font-medium tracking-wide whitespace-nowrap sm:block lg:hidden xl:block', light ? 'text-stone-400' : 'text-stone-500')}>
           English Language Teachers Association of Nigeria
         </span>
       </span>
