@@ -181,3 +181,82 @@ class MemberPageTests(TestCase):
     def test_profile_update_errors_come_back_as_props(self):
         response = self.client.post(reverse('profile_update'), {'gender': 'Nonsense'}, **INERTIA)
         self.assertIn('gender', json.loads(response.content)['props']['errors'])
+
+
+@mock.patch('membership.views.send_subscription_receipt', return_value=(True, None))
+class SubscribeFlowTests(TestCase):
+    """The subscribe page's forms are plain posts; the payment rules are unchanged."""
+
+    def setUp(self):
+        from membership.models import ELTANYearSetting
+
+        ELTANYearSetting.objects.get_or_create(eltan_year='2026-2027')
+        self.user = get_user_model().objects.create_user(
+            email='ada@example.com', password='right-pass-123', first_name='Ada', last_name='Obi', gender='female')
+        self.client.force_login(self.user)
+
+    def upload(self, name):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        return SimpleUploadedFile(name, b'%PDF-1.4 test', content_type='application/pdf')
+
+    def test_page_offers_types_with_fees_and_the_bank_account(self, _receipt):
+        props = self.client.get(reverse('subscribe')).inertia['props']
+        self.assertEqual({t['value']: t['fee'] for t in props['types']},
+                         {'New Membership': 5500, 'Renew Membership': 3000})
+        self.assertEqual(props['bank']['number'], '2002674132')
+        self.assertEqual(props['urls']['paystack'], reverse('initiate_subscription_payment'))
+
+    def test_bank_transfer_creates_a_pending_subscription(self, receipt):
+        from membership.models import Subscription
+
+        response = self.client.post(reverse('subscribe'), {
+            'payment_method': 'manual', 'membership_type': 'New Membership', 'state_chapter': 'FCT',
+            'eltan_year': '2026-2027', 'payment_proof': self.upload('proof.pdf'),
+            'qualification_certificate': self.upload('degree.pdf'),
+        })
+        self.assertRedirects(response, reverse('subscription_pending'), fetch_redirect_response=False)
+        sub = Subscription.objects.get(user=self.user)
+        self.assertEqual((sub.payment_status, sub.payment_amount, sub.eltan_year), ('pending', 5500, '2026-2027'))
+        receipt.assert_called_once()
+
+    def test_completing_a_past_year_updates_that_subscription(self, receipt):
+        from membership.models import Subscription
+
+        pending = Subscription.objects.create(user=self.user, eltan_year='2026-2027', payment_status='pending',
+                                              membership_type='Renew Membership')
+        url = reverse('complete_subscription_payment', args=[pending.pk])
+        props = self.client.get(url).inertia['props']
+        self.assertEqual(props['completing']['year'], '2026-2027')
+        self.assertEqual(props['urls']['manual'], url)
+
+        response = self.client.post(url, {
+            'payment_method': 'manual', 'membership_type': 'Renew Membership', 'state_chapter': 'FCT',
+            'eltan_year': '2026-2027', 'payment_proof': self.upload('proof.pdf'),
+        })
+        self.assertRedirects(response, reverse('subscription_pending'), fetch_redirect_response=False)
+        self.assertEqual(Subscription.objects.filter(user=self.user).count(), 1)
+        pending.refresh_from_db()
+        self.assertEqual(pending.payment_amount, 3000)
+        self.assertTrue(pending.payment_proof)
+
+    def test_someone_elses_subscription_is_refused(self, _receipt):
+        from membership.models import Subscription
+
+        other = get_user_model().objects.create_user(email='b@example.com', password='x-pass-123', first_name='B', last_name='C', gender='male')
+        theirs = Subscription.objects.create(user=other, eltan_year='2026-2027', payment_status='pending')
+        response = self.client.get(reverse('complete_subscription_payment', args=[theirs.pk]))
+        self.assertRedirects(response, reverse('list_certificates'), fetch_redirect_response=False)
+
+    @mock.patch('membership.views.requests.post')
+    def test_paystack_hands_off_to_the_authorization_url(self, post, _receipt):
+        post.return_value.json.return_value = {'data': {'authorization_url': 'https://checkout.paystack.com/abc'}}
+        post.return_value.raise_for_status.return_value = None
+        response = self.client.post(reverse('initiate_subscription_payment'), {
+            'membership_type': 'New Membership', 'state_chapter': 'FCT', 'eltan_year': '2026-2027',
+        })
+        self.assertRedirects(response, 'https://checkout.paystack.com/abc', fetch_redirect_response=False)
+        self.assertEqual(post.call_args.kwargs['json']['amount'], 550000)
+
+    def test_outcome_pages(self, _receipt):
+        self.assertEqual(self.client.get(reverse('subscribe_success')).inertia['props']['outcome'], 'paid')
+        self.assertEqual(self.client.get(reverse('subscription_pending')).inertia['props']['outcome'], 'pending')
