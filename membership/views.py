@@ -41,6 +41,7 @@ from .conference_certificates import (
 
 from django.core.mail import send_mail, EmailMultiAlternatives, EmailMessage, get_connection
 from django.utils.html import strip_tags
+from django.templatetags.static import static
 from django.db import OperationalError as DBOperationalError
 from django.db import connection as db_connection
 
@@ -73,168 +74,137 @@ def index(request):
     return render(request, 'membership/index.html', context)
 
 def home_redesigned(request):
-    """Modern landing page with Material Design 3
-    Aligns redesigned layout with current homepage content (events, conferences, partners).
-    """
-    # Get dynamic CMS content
-    homepage = None
-    features = []
-    statistics = []
-    faqs = []
-    partners = []
-    testimonials = []
-
-    try:
-        from core.models_cms import HomePage, Feature, Statistic, FAQ, Partner, Testimonial, HeroSlide, SocialLink
-        from core.models import SiteSettings
-
-        # Get homepage content
-        homepage = HomePage.objects.filter(is_active=True).first()
-
-        # Get active features
-        features = Feature.objects.filter(is_active=True).order_by('order')[:6]
-
-        # Get active statistics
-        statistics = Statistic.objects.filter(is_active=True).order_by('order')[:4]
-
-        # Get active FAQs
-        faqs = FAQ.objects.filter(is_active=True).order_by('order')[:5]
-
-        # Get active partners
-        partners = Partner.objects.filter(is_active=True).order_by('order')
-
-        # Get active testimonials
-        testimonials = Testimonial.objects.filter(is_active=True).order_by('order')[:3]
-
-        # Get hero slides
-        slides = HeroSlide.objects.filter(is_active=True).order_by('order')
-
-        # Site settings and social links for footer
-        site_settings = SiteSettings.objects.first()
-        social_links = SocialLink.objects.filter(is_active=True).order_by('order')
-    except:
-        slides = []
-        site_settings = None
-        social_links = []
-
-    # Get upcoming events (align with current homepage content)
-    upcoming_events = Events.objects.filter(
-        event_date__gte=timezone.now().date()
-    ).order_by('event_date')[:3]
-
-    # Get active/upcoming conferences (align with current homepage CTA)
-    try:
-        qs_conf = EltanConference.objects.filter(
-            end_date__gte=timezone.now().date(),
-            is_active=True
-        ).order_by('start_date')[:2]
-        upcoming_conferences = list(qs_conf)
-    except DBOperationalError:
-        qs_conf = EltanConference.objects.only(
-            'id', 'title', 'theme', 'image', 'start_date', 'end_date', 'venue',
-            'registration_start', 'registration_end', 'early_bird_end',
-            'member_fee', 'member_early_bird_fee', 'non_member_fee',
-            'non_member_early_bird_fee', 'international_delegate_fee', 'is_active'
-        ).filter(
-            end_date__gte=timezone.now().date(),
-            is_active=True
-        ).order_by('start_date')[:2]
-        upcoming_conferences = list(qs_conf)
-    active_conference = upcoming_conferences[0] if upcoming_conferences else None
-
-    # Get latest news
-    latest_news = News.objects.filter(
-        is_published=True
-    ).order_by('-date_added')[:3]
-
-    # Dynamic, data-driven statistics (override to ensure live numbers)
+    """The home page (React: Public/Home). Copy comes from the CMS, with defaults."""
+    from core.models_cms import HomePage, Feature, FAQ, Partner, Testimonial, HeroSlide
     from account.models import CustomUser
+    from frontend import serializers as ser
+    from frontend.inertia import render_page
+
     today = timezone.now().date()
-    total_members_all = CustomUser.objects.count()
-    paid_subscriptions_total = Subscription.objects.filter(payment_status='paid').count()
-    active_members = Subscription.objects.filter(
-        payment_status='paid', start_date__lte=today, end_date__gte=today
-    ).values('user').distinct().count()
-    # Count distinct states, excluding None, empty strings, and 'Select' option
-    chapters_count_raw = MemberProfile.objects.exclude(state__in=[None, '', 'Select']).values('state').distinct().count()
-    # Subtract 1 to account for 'Select' placeholder if it slipped through (37 states in Nigeria)
-    chapters_count = max(0, chapters_count_raw - 1) if chapters_count_raw > 37 else chapters_count_raw
-    downloads_count = Download.objects.count()
-    events_12m = Events.objects.filter(event_date__gte=today - timedelta(days=365)).count()
+    homepage = HomePage.objects.filter(is_active=True).first()
 
-    statistics = [
-        {
-            'icon': 'people',
-            'number': f"{total_members_all}+",
-            'label': 'Members',
-            'color': '#E67918',
-        },
-        {
-            'icon': 'location_city',
-            'number': f"{chapters_count}",
-            'label': 'Locations',
-            'color': '#00796B',
-        },
-        {
-            'icon': 'download',
-            'number': f"{downloads_count}",
-            'label': 'Resource Downloads',
-            'color': '#4F46E5',
-        },
-        {
-            'icon': 'workspace_premium',
-            'number': f"{paid_subscriptions_total}",
-            'label': 'Paid Subscriptions',
-            'color': '#1565C0',
-        },
+    try:
+        conferences = list(EltanConference.objects.filter(
+            end_date__gte=today, is_active=True,
+        ).order_by('start_date')[:2])
+    except DBOperationalError:
+        conferences = list(EltanConference.objects.only(
+            'id', 'title', 'theme', 'image', 'start_date', 'end_date', 'venue',
+            'registration_start', 'registration_end', 'is_active',
+        ).filter(end_date__gte=today, is_active=True).order_by('start_date')[:2])
+
+    running = Q(event_date__gte=today) | Q(event_end_date__gte=today)
+    upcoming = Events.objects.filter(running, is_published=True).select_related(
+        'setup__event_type').order_by('event_date')[:3]
+
+    chapters = MemberProfile.objects.exclude(state__in=[None, '', 'Select']).values('state').distinct().count()
+    stats = [
+        {'value': CustomUser.objects.count(), 'suffix': '+', 'label': 'Members', 'icon': 'users'},
+        {'value': min(chapters, 37), 'suffix': '', 'label': 'States represented', 'icon': 'map'},
+        {'value': Download.objects.count(), 'suffix': '', 'label': 'Resource downloads', 'icon': 'download'},
+        {'value': Subscription.objects.filter(payment_status='paid').count(), 'suffix': '', 'label': 'Paid memberships', 'icon': 'badge'},
     ]
-    total_members = total_members_all
-    total_events = events_12m
 
-    context = {
-        'title': 'ELTAN - You can Control All your Professional Growth through ELTAN',
-        'homepage': homepage,
-        'features': features,
-        'statistics': statistics,
-        'faqs': faqs,
-        'partners': partners,
-        'testimonials': testimonials,
-        'upcoming_events': upcoming_events,
-        'upcoming_conferences': upcoming_conferences,
-        'active_conference': active_conference,
-        'latest_news': latest_news,
-        'total_members': total_members,
-        'total_events': total_events,
-        'slides': slides,
-        'site_settings': site_settings,
-        'social_links': social_links,
+    def text(field, default=''):
+        value = getattr(homepage, field, '') if homepage else ''
+        return value or default
+
+    content = {
+        'heroBadge': text('hero_badge_text', 'Professional Membership Organization'),
+        'heroTitle': text('hero_title', 'Welcome to ELTAN'),
+        'heroSubtitle': text('hero_subtitle', 'Join us in fostering excellence in English language teaching and learning across Nigeria.'),
+        'heroCta': {'text': text('hero_cta_text', 'Get started'), 'url': text('hero_cta_link', '/accounts/register/')},
+        'secondaryCta': {'text': text('secondary_cta_text', 'Learn more'), 'url': text('secondary_cta_link', '#features')},
+        'featuresEyebrow': text('features_subtitle', 'What we offer'),
+        'featuresTitle': strip_tags(text('features_title', 'Resources, community and professional growth for English language teachers')),
+        'featuresIntro': text('features_description', "Nigeria's association for English language teachers: conferences, training, resources and a community dedicated to excellence in teaching."),
+        'growth': {
+            'eyebrow': text('content1_subtitle', 'Professional growth'),
+            'title': text('content1_title', 'Invest in your potential'),
+            'html': text('content1_description', ''),
+            'cta': {'text': text('content1_button_text', 'Explore benefits'), 'url': text('content1_button_link', '#features')},
+        },
+        'community': {
+            'eyebrow': text('content2_subtitle', 'Community impact'),
+            'title': text('content2_title', 'Grow with colleagues across the country'),
+            'body': text('content2_description', 'ELTAN members share opportunities, connections and resources that move careers forward.'),
+            'cta': {'text': text('content2_button_text', 'Get started'), 'url': text('content2_button_link', '/accounts/register/')},
+        },
+        'faqTitle': strip_tags(text('faq_title', 'Frequently asked questions')),
+        'faqIntro': text('faq_subtitle', ''),
+        'cta': {
+            'title': text('cta_title', 'Ready to grow with ELTAN?'),
+            'body': text('cta_description', 'Join English language teachers across Nigeria for conferences, training and a professional network.'),
+            'primary': {'text': text('cta_button_text', 'Join ELTAN'), 'url': text('cta_button_link', '/accounts/register/')},
+            'secondary': {'text': text('cta_secondary_button_text', 'Contact us'), 'url': text('cta_secondary_button_link', '#contact')},
+        },
+        'show': {
+            'features': homepage.show_features if homepage else True,
+            'partners': homepage.show_partners if homepage else True,
+            'faq': homepage.show_faq if homepage else True,
+            'testimonials': homepage.show_testimonials if homepage else False,
+            'stats': homepage.show_statistics if homepage else True,
+        },
     }
-    return render(request, 'landing/home_redesigned.html', context)
+
+    props = {
+        'content': content,
+        'slides': [{'image': ser.media_url(s.image), 'title': s.title, 'subtitle': s.subtitle,
+                    'cta': {'text': s.cta_text, 'url': s.cta_link} if s.cta_text and s.cta_link else None}
+                   for s in HeroSlide.objects.filter(is_active=True).order_by('order')],
+        'stats': stats,
+        'features': [{'icon': f.icon, 'title': f.title, 'body': f.description, 'url': f.link,
+                      'image': ser.media_url(f.image)}
+                     for f in Feature.objects.filter(is_active=True).order_by('order')[:6]],
+        'faqs': [{'q': f.question, 'a': f.answer} for f in FAQ.objects.filter(is_active=True).order_by('order')[:6]],
+        'partners': [{'name': p.name, 'logo': ser.media_url(p.logo), 'url': p.website}
+                     for p in Partner.objects.filter(is_active=True).order_by('order')],
+        'testimonials': [{'name': t.name, 'role': t.role, 'body': t.content, 'image': ser.media_url(t.image)}
+                         for t in Testimonial.objects.filter(is_active=True).order_by('order')[:3]],
+        'conference': ser.conference_card(conferences[0], words=30) if conferences else None,
+        'events': [ser.event_card(e) for e in upcoming],
+        'news': [ser.news_card(n) for n in News.objects.filter(is_published=True).order_by('-date_added')[:3]],
+        'art': {
+            'hero': static('images/eltan_group1.jpeg'),
+            'community': static('images/eltan_group.jpeg'),
+            'conference': static('illustrations/conference.svg'),
+            'training': static('illustrations/training.svg'),
+        },
+    }
+    return render_page(request, 'Public/Home', props,
+                       description="ELTAN, the English Language Teachers Association of Nigeria: conferences, training, "
+                                   "free teaching resources and a national network of English language teachers.")
+
 
 def about(request):
-    """About page with dynamic leadership data"""
-    user = request.user
+    """About ELTAN with the current and past executive (React: Public/About)."""
+    from frontend.inertia import render_page
 
-    # Fetch current executive members (active and not archived)
-    current_exco = ExcoMember.objects.filter(
-        is_active=True,
-        is_archived=False
-    ).select_related('user').prefetch_related('user__memberprofile').order_by('order', 'position')
+    def person(member):
+        return {
+            'id': member.pk,
+            'name': member.get_display_name(),
+            'role': member.get_position_display(),
+            'institution': member.institution,
+            'photo': member.get_photo_url(),
+            'email': member.get_email(),
+            'phone': member.phone,
+            'linkedin': member.linkedin_url,
+            'years': member.start_date.strftime('%Y') + (f" – {member.end_date:%Y}" if member.end_date else '') if member.start_date else '',
+        }
 
-    # Fetch past executive members (archived)
-    past_exco = ExcoMember.objects.filter(
-        is_archived=True
-    ).select_related('user').prefetch_related('user__memberprofile').order_by('-start_date', 'order')
-
-    context = {
-        'title': 'ELTAN - About',
-        'current_exco': current_exco,
-        'past_exco': past_exco,
-        'has_current_exco': current_exco.exists(),
-        'has_past_exco': past_exco.exists(),
+    current = ExcoMember.objects.filter(is_active=True, is_archived=False).select_related(
+        'user__memberprofile').order_by('order', 'position')
+    past = ExcoMember.objects.filter(is_archived=True).select_related(
+        'user__memberprofile').order_by('-start_date', 'order')
+    props = {
+        'current': [person(m) for m in current],
+        'past': [{**person(m), 'email': '', 'phone': '', 'linkedin': ''} for m in past],
+        'art': {'story': static('images/eltan_group1.jpeg'), 'history': static('images/eltan_group.jpeg')},
     }
-
-    return render(request, 'membership/about.html', context)
+    return render_page(request, 'Public/About', props, title='About',
+                       description='ELTAN brings together English language and literature teachers at every level of '
+                                   "Nigeria's education system. Our vision, mission, history and leadership.")
 
 ################### Display SIGs #################################
 def sigs(request):
@@ -2466,78 +2436,67 @@ def _event_filters(request):
 
 
 def events(request):
+    """Events and conferences, upcoming and past, with filters (React: Public/Events)."""
+    from frontend import serializers as ser
+    from frontend.inertia import render_page
+
     today = timezone.now().date()
-
-    # Get all events
-    events = Events.objects.all()
-
-    # Get upcoming/ongoing conferences
     try:
-        upcoming_conferences = EltanConference.objects.filter(
-            end_date__gte=today,
-            is_active=True
-        ).order_by('start_date')
-        conferences = list(upcoming_conferences)
+        conferences = list(EltanConference.objects.filter(end_date__gte=today, is_active=True).order_by('start_date'))
+        past_conferences = list(EltanConference.objects.filter(end_date__lt=today, is_active=True).order_by('-start_date')[:10])
     except DBOperationalError:
-        upcoming_conferences = EltanConference.objects.only(
-            'id', 'title', 'theme', 'image', 'start_date', 'end_date', 'venue',
-            'registration_start', 'registration_end', 'early_bird_end',
-            'member_fee', 'member_early_bird_fee', 'non_member_fee',
-            'non_member_early_bird_fee', 'international_delegate_fee', 'is_active', 'created_at'
-        ).filter(
-            end_date__gte=today,
-            is_active=True
-        ).order_by('start_date')
-        conferences = list(upcoming_conferences)
-
-    # Get past conferences (most recent first)
-    try:
-        past_conferences = EltanConference.objects.filter(
-            end_date__lt=today,
-            is_active=True
-        ).order_by('-start_date')[:10]  # Limit to 10 most recent past events
-    except DBOperationalError:
-        past_conferences = EltanConference.objects.only(
-            'id', 'title', 'theme', 'image', 'start_date', 'end_date', 'venue', 'created_at'
-        ).filter(
-            end_date__lt=today,
-            is_active=True
-        ).order_by('-start_date')[:10]
+        fields = ('id', 'title', 'theme', 'image', 'start_date', 'end_date', 'venue',
+                  'registration_start', 'registration_end', 'is_active', 'created_at')
+        conferences = list(EltanConference.objects.only(*fields).filter(end_date__gte=today, is_active=True).order_by('start_date'))
+        past_conferences = list(EltanConference.objects.only(*fields).filter(end_date__lt=today, is_active=True).order_by('-start_date')[:10])
 
     filters, filtered = _event_filters(request)
-    published = Events.objects.filter(is_published=True).select_related('setup__event_type')
-    published = filtered(published)
+    published = filtered(Events.objects.filter(is_published=True).select_related('setup__event_type'))
     # Still running counts as upcoming: a three-day training is not "past" on day two.
     running = Q(event_date__gte=today) | Q(event_end_date__gte=today)
-    upcoming_events = published.filter(running).order_by('event_date')
-    past_events = published.exclude(running).order_by('-event_date')[:24]
+    upcoming_events = list(published.filter(running).order_by('event_date'))
+    past_events = list(published.exclude(running).order_by('-event_date')[:24])
 
-    context = {
-        'title': 'ELTAN - Events',
-        'events': events,
-        'conferences': conferences,
-        'past_conferences': past_conferences,
-        'upcoming_events': upcoming_events,
-        'past_events': past_events,
-        'filters': filters,
-        'has_upcoming': conferences,
-        'has_past': past_conferences.exists() if hasattr(past_conferences, 'exists') else bool(past_conferences)
+    props = {
+        'conferences': [ser.conference_card(c) for c in conferences],
+        'pastConferences': [ser.conference_card(c, words=0) for c in past_conferences],
+        'upcoming': [ser.event_card(e) for e in upcoming_events],
+        'past': [ser.event_card(e, past=True) for e in past_events],
+        'filters': {
+            'type': filters['type'], 'mode': filters['mode'], 'month': filters['month'],
+            'active': filters['active'],
+            'types': [{'value': t.slug, 'label': t.name} for t in filters['types']],
+        },
     }
-    return render(request, 'membership/events.html', context)
+    return render_page(request, 'Public/Events', props, title='Events and conferences',
+                       description='ELTAN conferences, trainings and webinars for English language teachers across Nigeria.')
 
 
-# News View
 def news(request):
-    news = News.objects.all()
-    context = {'title': 'ELTAN - News', 'news': news}
-    return render(request, 'membership/our_news.html', context)
+    """News and announcements (React: Public/News)."""
+    from frontend import serializers as ser
+    from frontend.inertia import render_page
+
+    stories = News.objects.filter(is_published=True).order_by('-date_added')
+    return render_page(request, 'Public/News', {
+        'stories': [ser.news_card(story) for story in stories],
+        'newslettersUrl': reverse('newsletter_list'),
+    }, title='News', description='News and announcements from ELTAN, the English Language Teachers Association of Nigeria.')
+
 
 def news_detail(request, id):
-    story = News.objects.get(pk=id)
-    context = {'story': story}
-    return render(request, 'membership/news_detail.html', context)
-    
-    
+    """One story (React: Public/NewsStory)."""
+    from frontend import serializers as ser
+    from frontend.inertia import render_page
+
+    story = get_object_or_404(News, pk=id, is_published=True)
+    more = News.objects.filter(is_published=True).exclude(pk=story.pk).order_by('-date_added')[:3]
+    return render_page(request, 'Public/NewsStory', {
+        'story': {**ser.news_card(story), 'html': story.content or '', 'shareUrl': request.build_absolute_uri()},
+        'more': [ser.news_card(other) for other in more],
+    }, title=story.headline, description=story.meta_description or ser.excerpt(story.short_desc or story.content, 30))
+
+
 def verifiedcert(request):
     return render(request, 'membership/verifiedcert.html')
     

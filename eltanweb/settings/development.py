@@ -10,6 +10,11 @@ DEBUG = True
 
 ALLOWED_HOSTS = ['localhost', '127.0.0.1', '*']
 
+# React UI: set VITE_DEV_SERVER=http://localhost:5173 and run `npm run dev` in
+# frontend/ for hot reload. Unset, pages use the built bundle like production.
+import os
+VITE_DEV_SERVER = os.environ.get('VITE_DEV_SERVER', '')
+
 # Development-specific apps
 INSTALLED_APPS += [
     'livereload',

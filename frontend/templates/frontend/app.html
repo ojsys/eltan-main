@@ -1,0 +1,34 @@
+{% load static vite %}<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title inertia>{% if page_title %}{{ page_title }} | {% endif %}{{ site_settings.site_name|default:"ELTAN" }}</title>
+    <meta name="description" content="{{ page_description|default:'English Language Teachers Association of Nigeria. Conferences, training, resources and a national network of English language teachers.' }}" inertia="description">
+    <meta property="og:site_name" content="ELTAN">
+    <meta property="og:title" content="{{ page_title|default:'ELTAN' }}">
+    <meta property="og:description" content="{{ page_description|default:'English Language Teachers Association of Nigeria' }}">
+    <meta name="theme-color" content="#E67918">
+    <link rel="icon" href="{% if site_settings.favicon %}{{ site_settings.favicon.url }}{% else %}{% static 'images/logo-eltan.jpeg' %}{% endif %}">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,400..800;1,400..800&display=swap">
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-D6VDFGP84T"></script>
+    <script>
+        window.dataLayer = window.dataLayer || [];
+        function gtag(){dataLayer.push(arguments);}
+        gtag('js', new Date());
+        gtag('config', 'G-D6VDFGP84T');
+    </script>
+    {% vite_assets %}
+</head>
+<body>
+    <div id="app" data-page="{{ page_json }}"></div>
+    <noscript>
+        <div style="max-width:560px;margin:4rem auto;padding:1.5rem;font-family:system-ui,sans-serif;text-align:center;">
+            <strong>ELTAN needs JavaScript turned on.</strong>
+            <p>Please enable JavaScript in your browser to use this site.</p>
+        </div>
+    </noscript>
+</body>
+</html>

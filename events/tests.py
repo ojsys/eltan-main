@@ -495,13 +495,14 @@ class ListingTests(EventTestCase):
         )
 
     def titles(self, response, key):
-        return [event.event_title for event in response.context[key]]
+        # The page's props, as the React page receives them.
+        key = {'upcoming_events': 'upcoming', 'past_events': 'past'}[key]
+        return [event['title'] for event in response.inertia['props'][key]]
 
     def test_upcoming_and_past_are_separate(self):
         response = self.client.get(reverse('events'))
         self.assertEqual(self.titles(response, 'upcoming_events'), [self.event.event_title])
         self.assertEqual(self.titles(response, 'past_events'), [self.past.event_title])
-        self.assertContains(response, 'Assessment for Learning Training')
 
     def test_filter_by_type_and_mode(self):
         response = self.client.get(reverse('events'), {'type': 'training'})
