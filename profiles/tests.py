@@ -268,12 +268,12 @@ class EditTests(NetworkTestCase):
         for bad in ('feed', 'taken-name', 'No Spaces', 'ab'):
             response = self.client.post(reverse('profiles:edit'), self.form_data(username=bad))
             self.assertEqual(response.status_code, 200, bad)
-            self.assertTrue(response.context['form'].errors.get('username'), bad)
+            self.assertIn('username', response.inertia['props']['errors'], bad)
 
     def test_a_non_image_is_refused(self):
         fake = SimpleUploadedFile('photo.jpg', b'not an image', content_type='image/jpeg')
         response = self.client.post(reverse('profiles:edit'), self.form_data(photo=fake))
-        self.assertTrue(response.context['form'].errors.get('photo'))
+        self.assertIn('photo', response.inertia['props']['errors'])
 
     def test_publish_and_unpublish(self):
         self.client.post(reverse('profiles:set_published'), {'publish': '1'})
@@ -500,11 +500,15 @@ class EProfileEditorTests(NetworkTestCase):
     def test_the_editor_renders_its_controls(self):
         user = self.make_user('e@example.com')
         self.client.force_login(user)
-        page = self.client.get(reverse('profiles:edit'))
-        self.assertContains(page, 'profiles/edit.js')
-        self.assertContains(page, 'data-ep-template="experiences"')
-        self.assertContains(page, 'name="photo"')
-        self.assertContains(page, 'value="members" data-label="Members only"')
+        from .forms import VISIBILITY_FIELDS
+
+        page = self.client.get(reverse('profiles:edit')).inertia
+        self.assertEqual(page['component'], 'Profiles/Edit')
+        props = page['props']
+        self.assertEqual(props['maxEntries'], {'qualifications': 20, 'experiences': 30})
+        self.assertIn({'value': 'members', 'label': 'Members only'}, props['visibilityChoices'])
+        grouped = [f['name'] for group in props['visibilityGroups'] for f in group['fields']]
+        self.assertCountEqual(grouped, [name for name, _ in VISIBILITY_FIELDS])
 
     def test_a_bad_address_is_explained_in_plain_words(self):
         user = self.make_user('a@example.com')
@@ -516,9 +520,9 @@ class EProfileEditorTests(NetworkTestCase):
                 'updates_visibility': 'public', 'email_visibility': 'private', 'phone_visibility': 'private',
                 'qualifications-TOTAL_FORMS': '0', 'qualifications-INITIAL_FORMS': '0',
                 'experiences-TOTAL_FORMS': '0', 'experiences-INITIAL_FORMS': '0'}
-        page = self.client.post(reverse('profiles:edit'), data)
-        self.assertContains(page, 'Use 3–40 lowercase letters')
-        self.assertNotContains(page, "valid &quot;slug&quot;")
+        errors = self.client.post(reverse('profiles:edit'), data).inertia['props']['errors']
+        self.assertIn('Use 3–40 lowercase letters', errors['username'])
+        self.assertNotIn('slug', errors['username'])
 
     def test_the_navbar_calls_it_eprofiles(self):
         # The React header names the section; this page is React, so check the shared header's source.

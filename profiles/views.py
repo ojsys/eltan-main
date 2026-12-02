@@ -288,10 +288,75 @@ def edit(request):
         return redirect(profile.get_absolute_url())
 
     percent, missing = profile.completeness()
-    return render(request, 'profiles/edit.html', {
-        'profile': profile, 'form': form, 'qualifications': qualifications, 'experiences': experiences,
-        'completeness': percent, 'missing': missing,
-    })
+    return render_page(request, 'Profiles/Edit', _editor_props(request, profile, form, qualifications, experiences, percent, missing),
+                       title='Edit your eProfile', noindex=True)
+
+
+ENTRY_FIELDS = ('title', 'organization', 'start_year', 'end_year', 'description')
+
+
+def _entries(formset):
+    """A formset's rows as plain values, as the member last saw or typed them."""
+    rows = []
+    for form in formset.forms:
+        if formset.is_bound:
+            value = lambda name, f=form: f.data.get(f.add_prefix(name), '')
+            rows.append({'id': value('id') or None, **{name: value(name) for name in ENTRY_FIELDS},
+                         'deleted': bool(value('DELETE'))})
+        elif form.instance.pk:
+            rows.append({'id': form.instance.pk, **{name: getattr(form.instance, name) or '' for name in ENTRY_FIELDS},
+                         'deleted': False})
+    return rows
+
+
+def _formset_errors(formset):
+    errors = {}
+    if not formset.is_bound:
+        return errors
+    for form in formset.forms:
+        for name, messages_ in form.errors.items():
+            errors[form.add_prefix(name if name != '__all__' else 'title')] = str(messages_[0])
+    if formset.non_form_errors():
+        errors[formset.prefix] = str(formset.non_form_errors()[0])
+    return errors
+
+
+def _editor_props(request, profile, form, qualifications, experiences, percent, missing):
+    from .forms import VISIBILITY_FIELDS, VISIBILITY_GROUPS
+    from .models import STATE_CHOICES, TEACHING_LEVELS, VISIBILITY_CHOICES
+
+    fields = ('username', 'headline', 'institution', 'state', 'bio', 'specializations', 'phone')
+    if form.is_bound:
+        values = {name: request.POST.get(name, '') for name in fields}
+        values['teaching_levels'] = request.POST.getlist('teaching_levels')
+        values.update({name: request.POST.get(name, '') for name, _ in VISIBILITY_FIELDS})
+    else:
+        values = {name: getattr(profile, name) or '' for name in fields}
+        values['teaching_levels'] = profile.teaching_level_list
+        values.update({name: getattr(profile, name) for name, _ in VISIBILITY_FIELDS})
+    labels = dict(VISIBILITY_FIELDS)
+    errors = {**form_errors(form), **_formset_errors(qualifications), **_formset_errors(experiences)}
+    return {
+        'errors': errors,
+        'values': values,
+        'photo': P._media(profile.photo),
+        'cover': P._media(profile.cover),
+        'name': profile.full_name,
+        'initials': profile.initials,
+        'email': request.user.email,
+        'profileUrl': profile.get_absolute_url(),
+        'siteUrl': request.build_absolute_uri('/members/'),
+        'qualifications': _entries(qualifications),
+        'experiences': _entries(experiences),
+        'states': [{'value': value, 'label': label} for value, label in STATE_CHOICES],
+        'levels': [{'value': value, 'label': label} for value, label in TEACHING_LEVELS],
+        'visibilityChoices': [{'value': value, 'label': label} for value, label in VISIBILITY_CHOICES],
+        'visibilityGroups': [{'title': title, 'fields': [{'name': f'{name}_visibility', 'label': labels[f'{name}_visibility']}
+                                                         for name in names]} for title, _, names in VISIBILITY_GROUPS],
+        'completeness': percent,
+        'missing': missing,
+        'maxEntries': {'qualifications': qualifications.max_num, 'experiences': experiences.max_num},
+    }
 
 
 @login_required
