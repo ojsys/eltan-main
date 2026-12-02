@@ -50,8 +50,38 @@ def journal_context(**extra):
 
 # ---------------------------------------------------------------- public
 
+def _page(request, component, props, *, title, description='', head_template=None, head_context=None, **kwargs):
+    """A public JELTAN page (React: Journal/*), with the journal's masthead data."""
+    from frontend.inertia import render_page
+
+    from . import props as P
+
+    head = P.head(request, **({'template': head_template} if head_template else {}), **(head_context or {}))
+    return render_page(request, component, {'journal': P.chrome(request), **props},
+                       title=title, description=description, head=head, **kwargs)
+
+
+def _settings_props(journal):
+    """The editable text and numbers the about, guidelines and policies pages show."""
+    return {
+        'aimsAndScope': journal.aims_and_scope,
+        'authorGuidelines': journal.author_guidelines,
+        'peerReviewPolicy': journal.peer_review_policy,
+        'publicationEthics': journal.publication_ethics,
+        'openAccessPolicy': journal.open_access_policy,
+        'copyrightNotice': journal.copyright_notice,
+        'reviewsRequired': journal.reviews_required,
+        'reviewDays': journal.review_days,
+        'contactEmail': journal.contact_email,
+        'apcWaived': journal.apc_is_waived,
+        'apc': f'{journal.apc_currency} {journal.apc_amount:,.2f}' if journal.apc_amount is not None else '',
+    }
+
+
 def home(request):
     """The journal front page: current issue and the most recent articles."""
+    from . import props as P
+
     current_issue = Issue.objects.filter(is_published=True).first()
     recent_articles = (
         Article.objects.filter(is_published=True)
@@ -59,53 +89,79 @@ def home(request):
         .prefetch_related('authors')
         .order_by('-published_at')[:6]
     )
-    return render(request, 'journal/home.html', journal_context(
-        nav='home',
-        current_issue=current_issue,
-        current_issue_articles=current_issue.public_articles.prefetch_related('authors') if current_issue else [],
-        recent_articles=recent_articles,
-        sections=Section.objects.filter(is_active=True),
-        board_count=EditorialBoardMember.objects.filter(is_active=True).count(),
-    ))
+    journal = JournalSettings.load()
+    return _page(request, 'Journal/Home', {
+        'settings': _settings_props(journal),
+        'currentIssue': {
+            **P.issue_card(current_issue),
+            'articles': [P.article_card(a) for a in current_issue.public_articles.select_related('section', 'issue').prefetch_related('authors')],
+        } if current_issue else None,
+        'recent': [P.article_card(a) for a in recent_articles],
+        'sections': [P.section(s) for s in Section.objects.filter(is_active=True)],
+        'boardCount': EditorialBoardMember.objects.filter(is_active=True).count(),
+    }, title=journal.name, description=journal.tagline or f'{journal.name}, published by {journal.publisher}.')
 
 
 def about(request):
-    return render(request, 'journal/about.html', journal_context(nav='about'))
+    journal = JournalSettings.load()
+    return _page(request, 'Journal/About', {'settings': _settings_props(journal)}, title=f'About — {journal.name}')
 
 
 def editorial_board(request):
-    return render(request, 'journal/editorial_board.html', journal_context(
-        nav='board',
-        board=EditorialBoardMember.objects.filter(is_active=True),
-    ))
+    from . import props as P
+
+    journal = JournalSettings.load()
+    return _page(request, 'Journal/Board', {
+        'board': [{'name': m.name, 'position': m.position, 'affiliation': m.affiliation, 'country': m.country,
+                   'orcid': m.orcid, 'bio': m.bio, 'photo': P._media(m.photo)}
+                  for m in EditorialBoardMember.objects.filter(is_active=True)],
+    }, title=f'Editorial board — {journal.name}')
 
 
 def guidelines(request):
-    return render(request, 'journal/guidelines.html', journal_context(
-        nav='guidelines',
-        sections=Section.objects.filter(is_active=True),
-    ))
+    from . import props as P
+
+    journal = JournalSettings.load()
+    return _page(request, 'Journal/Guidelines', {
+        'settings': _settings_props(journal),
+        'sections': [P.section(s) for s in Section.objects.filter(is_active=True)],
+    }, title=f'Author guidelines — {journal.name}')
 
 
 def policies(request):
     """Peer review, publication ethics, open access and copyright in one place."""
-    return render(request, 'journal/policies.html', journal_context(nav='policies'))
+    journal = JournalSettings.load()
+    return _page(request, 'Journal/Policies', {'settings': _settings_props(journal)}, title=f'Policies — {journal.name}')
 
 
 def issue_list(request):
+    from . import props as P
+
+    journal = JournalSettings.load()
     issues = Issue.objects.filter(is_published=True).prefetch_related('articles')
-    return render(request, 'journal/issue_list.html', journal_context(nav='issues', issues=issues))
+    return _page(request, 'Journal/Issues', {'issues': [P.issue_card(i) for i in issues]},
+                 title=f'Issue archive — {journal.name}')
 
 
 def issue_detail(request, slug):
+    from . import props as P
+
     issue = get_object_or_404(Issue, slug=slug, is_published=True)
-    articles = issue.public_articles.select_related('section').prefetch_related('authors')
-    return render(request, 'journal/issue_detail.html', journal_context(
-        nav='issues', issue=issue, articles=articles,
-    ))
+    articles = issue.public_articles.select_related('section', 'issue').prefetch_related('authors')
+    journal = JournalSettings.load()
+    return _page(request, 'Journal/Issue', {
+        'issue': {
+            **P.issue_card(issue),
+            'description': issue.description or '',
+            'bookletUrl': reverse('journal:issue_booklet', args=[issue.slug]) if issue.booklet_is_downloadable else None,
+        },
+        'articles': [P.article_card(a) for a in articles],
+    }, title=f'{issue.label} — {journal.name}', image=request.build_absolute_uri(issue.cover_image.url) if issue.cover_image else None)
 
 
 def article_detail(request, slug):
+    from . import props as P
+
     article = get_object_or_404(
         Article.objects.select_related('issue', 'section').prefetch_related('authors'),
         slug=slug,
@@ -114,15 +170,33 @@ def article_detail(request, slug):
     # Counted with an UPDATE rather than a save() so two readers at once cannot
     # each write back the same stale number.
     Article.objects.filter(pk=article.pk).update(view_count=article.view_count + 1)
-    return render(request, 'journal/article_detail.html', journal_context(
-        nav='issues',
-        article=article,
-        # The sections of the full text, for the contents list. Reading a paper
-        # on the page rather than downloading it usually means wanting one part
-        # of it, and a paper is the one kind of document where the reader knows
-        # the section names before they arrive.
-        outline=typeset.outline_of(article.body_html),
-    ))
+    journal = JournalSettings.load()
+    authors = list(article.authors.all())
+    return _page(request, 'Journal/Article', {
+        'article': {
+            **P.article_card(article),
+            'authorList': [{'name': a.full_name, 'affiliation': a.affiliation, 'country': a.country, 'orcid': a.orcid}
+                           for a in authors],
+            'abstract': article.abstract or '',
+            'keywords': article.keyword_list,
+            # Built by journal/typeset.py from escaped text and a fixed set of tags,
+            # never from author markup, which is what makes it safe to show as HTML.
+            'bodyHtml': article.body_html if article.has_full_text else '',
+            # The sections of the full text, for the contents list.
+            'outline': typeset.outline_of(article.body_html) if article.has_full_text else [],
+            'citation': article.citation,
+            'bibUrl': reverse('journal:article_citation', args=[article.slug, 'bib']),
+            'risUrl': reverse('journal:article_citation', args=[article.slug, 'ris']),
+            'issueUrl': article.issue.get_absolute_url() if article.issue_id else None,
+            'isTypeset': article.is_typeset,
+            'views': article.view_count + 1,
+            'downloads': article.download_count,
+            'licence': article.licence,
+            'reviewedHere': article.was_reviewed_here,
+        },
+    }, title=f'{article.title} — {journal.name}',
+        description=' '.join((article.abstract or '').split()[:40]),
+        head_template='journal/head/article_meta.html', head_context={'article': article})
 
 
 def article_pdf(request, slug):
@@ -188,10 +262,15 @@ def search(request):
         ).distinct()
 
     page = Paginator(articles.order_by('-published_at'), 10).get_page(request.GET.get('page'))
-    return render(request, 'journal/search.html', journal_context(
-        nav='search',
-        query=query, page_obj=page, result_count=articles.count() if query else None,
-    ))
+    from . import props as P
+
+    journal = JournalSettings.load()
+    return _page(request, 'Journal/Search', {
+        'query': query,
+        'count': articles.count() if query else None,
+        'results': [P.article_card(a, abstract_words=42) for a in page.object_list] if query or page.object_list else [],
+        'pagination': {'page': page.number, 'pages': page.paginator.num_pages},
+    }, title=f'Search — {journal.name}')
 
 
 # ---------------------------------------------------------------- author

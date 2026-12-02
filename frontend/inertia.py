@@ -79,11 +79,13 @@ def _resolve(value):
 
 
 def render_page(request, component, props=None, *, title=None, description=None, status=200, noindex=False,
-                image=None, canonical=None):
+                image=None, canonical=None, head=''):
     """Render React page ``component`` (a path under frontend/src/pages) with ``props``.
 
     ``title`` and ``description`` are written into the first HTML response for
     search engines and link previews; React keeps them up to date afterwards.
+    ``head`` is trusted, server-rendered HTML for the first response's <head>
+    (citation metadata for Google Scholar, say), never anything a user typed.
     Callable props are only evaluated when they are sent, so a partial reload
     (``router.reload({only: [...]})``) skips the expensive ones.
     """
@@ -118,6 +120,7 @@ def render_page(request, component, props=None, *, title=None, description=None,
             'noindex': noindex,
             'og_image': image,
             'canonical': canonical,
+            'head': head,
         }, status=status)
     response['Vary'] = 'X-Inertia'
     # Tests read what the page was given without parsing HTML.
