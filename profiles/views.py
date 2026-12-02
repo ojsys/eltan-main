@@ -4,6 +4,7 @@ from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import F, Q
 from django.http import Http404, JsonResponse
+from frontend.inertia import PropsEncoder
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -14,7 +15,9 @@ from django.views.decorators.http import require_POST
 from membership.models import Events
 from portfolio.sources import eltan_certificates
 
+from . import props as P
 from . import services
+from frontend.inertia import form_errors, render_page
 from .forms import (
     DeletionRequestForm,
     DirectoryFilterForm,
@@ -135,13 +138,25 @@ def directory(request):
         state = states.get(profile.user_id)
         profile.conn_state, profile.conn_pk = (state if isinstance(state, tuple) else (state, None))
         profile.is_me = request.user.is_authenticated and profile.user_id == request.user.pk
-    query = request.GET.copy()
-    query.pop('page', None)
     filtered = form.is_valid() and any(form.cleaned_data.values())
-    return render(request, 'profiles/directory.html', {
-        'form': form, 'page': page, 'level': level, 'query': query.urlencode(), 'filtered': filtered,
-        **_network_sidebar(request),
-    })
+    side = _network_sidebar(request)
+    my_profile = side.get('my_profile')
+
+    def options(field):
+        return [{'value': value, 'label': label} for value, label in form.fields[field].choices if value]
+
+    return render_page(request, 'Profiles/Directory', {
+        'side': P.sidebar(request, side),
+        'people': [P.card(profile) for profile in page.object_list],
+        'total': page.paginator.count,
+        'pagination': {'page': page.number, 'pages': page.paginator.num_pages},
+        'filters': {key: request.GET.get(key, '') for key in ('q', 'state', 'level', 'specialization')},
+        'filtered': filtered,
+        'states': options('state'),
+        'levels': options('level'),
+        'canConnect': bool(my_profile and my_profile.is_published),
+    }, title='Find colleagues',
+        description='Find English language teachers and lecturers across Nigeria in ELTAN eProfiles.')
 
 
 # --- a profile (PR-3) ---------------------------------------------------------------
@@ -177,27 +192,74 @@ def detail(request, username):
     experiences = list(profile.experiences.all()) if show['experience'] else []
     certificates = eltan_certificates(profile.user) if show['certificates'] else []
     first_year = min((item.start_year for item in experiences if item.start_year), default=None)
-    return render(request, 'profiles/profile.html', {
-        'profile': profile,
+    can_publish, cannot_publish_reason = services.can_publish(profile.user) if is_owner else (True, '')
+
+    def chip(section):
+        """The owner sees who each section is shown to."""
+        if not is_owner:
+            return None
+        return {'value': getattr(profile, f'{section}_visibility'),
+                'label': getattr(profile, f'get_{section}_visibility_display')()}
+
+    if connection is None:
+        relation = 'none'
+    elif connection.status == Connection.ACCEPTED:
+        relation = 'connected'
+    elif connection.status == Connection.PENDING:
+        relation = 'sent' if connection.requester_id == request.user.pk else 'received'
+    else:   # declined: say nothing that tells them so
+        relation = 'sent' if connection.requester_id == request.user.pk else 'none'
+
+    updates = services.decorate(updates, request.user)
+    return render_page(request, 'Profiles/Profile', {
+        'profile': {
+            **P.person(profile),
+            'cover': P._media(profile.cover),
+            'institution': profile.institution if show['institution'] else '',
+            'state': profile.state_label if show['state'] and profile.state else '',
+            'bio': profile.bio if show['bio'] else '',
+            'teaching': profile.teaching_level_labels if show['teaching'] else [],
+            'specializations': profile.specialization_list if show['specializations'] else [],
+            'email': profile.user.email if show['email'] else '',
+            'phone': profile.phone if show['phone'] else '',
+            'published': profile.is_published,
+            'suspended': profile.is_suspended,
+            'visible': profile.is_visible,
+            'isMember': services.is_current_member(profile.user),
+            'shareUrl': share_url,
+        },
         'show': show,
-        'is_owner': is_owner,
-        'connection': connection,
-        'connection_count': services.connection_count(profile.user),
-        'connections': connections,
-        'certificates': certificates,
-        'qualifications': profile.qualifications.all() if show['qualifications'] else [],
-        'experiences': experiences,
-        # For the stats strip, from sections this viewer may already see.
-        'years_teaching': (timezone.localdate().year - first_year) if first_year else None,
-        'is_member': services.is_current_member(profile.user),
-        'updates': services.decorate(updates, request.user),
-        'reactions': REACTIONS,
-        'my_profile': Profile.objects.filter(user=request.user).first() if request.user.is_authenticated else None,
+        'chips': {key: chip(key) for key in ('bio', 'certificates', 'experience', 'qualifications', 'email', 'phone')},
+        'isOwner': is_owner,
+        'isStaffView': not is_owner and not profile.is_visible,
+        'relation': relation,
+        'connectionId': connection.pk if connection else None,
+        'connectionCount': services.connection_count(profile.user),
+        'connections': [P.person(other) for other in connections],
+        'certificates': [{
+            'title': entry.title, 'url': entry.event_url, 'description': entry.description or 'Certificate of participation',
+            'when': entry.when, 'hours': float(entry.cpd_hours) if entry.cpd_hours else None, 'verifyUrl': entry.link,
+        } for entry in certificates],
+        'experiences': [{'title': item.title, 'organization': item.organization, 'start': item.start_year,
+                         'end': item.end_year, 'description': item.description} for item in experiences],
+        'qualifications': [{'title': item.title, 'organization': item.organization, 'start': item.start_year,
+                            'end': item.end_year, 'description': item.description}
+                           for item in (profile.qualifications.all() if show['qualifications'] else [])],
+        'yearsTeaching': (timezone.localdate().year - first_year) if first_year else None,
+        'posts': [P.post(update, request.user, request) for update in updates],
+        'reactionKinds': P.REACTION_KINDS,
         'completeness': percent,
-        'missing': missing,
-        'share_url': share_url,
-        'can_publish': services.can_publish(profile.user) if is_owner else (True, ''),
-    })
+        'missing': missing[:3],
+        'canPublish': can_publish,
+        'cannotPublishReason': cannot_publish_reason,
+        'reportUrl': reverse('profiles:report', args=['profile', profile.pk])
+        if request.user.is_authenticated and not is_owner and profile.is_visible else None,
+    }, title=f'{profile.full_name}' + (f' — {profile.headline}' if profile.headline else ''),
+        description=(f'{profile.headline}. ' if profile.headline else '')
+        + f'{profile.full_name} on ELTAN, the English Language Teachers Association of Nigeria.',
+        noindex=not profile.is_visible,
+        canonical=share_url if profile.is_visible else None,
+        image=request.build_absolute_uri(profile.photo.url) if profile.is_visible and profile.photo else None)
 
 
 @login_required
@@ -291,11 +353,23 @@ def connections(request):
     tab = request.GET.get('tab')
     if tab not in ('connections', 'invitations', 'sent'):
         tab = 'invitations' if incoming else 'connections'
-    return render(request, 'profiles/connections.html', {
-        'incoming': incoming, 'outgoing': outgoing, 'connected': connected, 'tab': tab,
-        'suggestions': _card_facts(services.people_you_may_know(user, limit=6), services.viewer_level(user)),
-        **_network_sidebar(request),
-    })
+    side = _network_sidebar(request)
+    my_profile = side.get('my_profile')
+    suggestions = _card_facts(services.people_you_may_know(user, limit=6), services.viewer_level(user))
+    return render_page(request, 'Profiles/Network', {
+        'side': P.sidebar(request, side),
+        'tab': tab,
+        'incoming': [{**P.person(c.requester.profile), 'id': c.pk, 'since': c.created_at,
+                      'respondUrl': reverse('profiles:respond', args=[c.pk])} for c in incoming
+                     if getattr(c.requester, 'profile', None)],
+        'outgoing': [{**P.person(c.recipient.profile), 'id': c.pk, 'since': c.created_at,
+                      'withdrawUrl': reverse('profiles:disconnect', args=[c.recipient.profile.username])} for c in outgoing
+                     if getattr(c.recipient, 'profile', None)],
+        'connected': [{**P.person(profile), 'since': since,
+                       'removeUrl': reverse('profiles:disconnect', args=[profile.username])} for profile, since in connected],
+        'suggestions': [P.card(profile) for profile in suggestions],
+        'canConnect': bool(my_profile and my_profile.is_published),
+    }, title='My network')
 
 
 @login_required
@@ -379,22 +453,31 @@ def feed(request):
 
     scope = services.FEED_NETWORK if request.GET.get('show') == 'network' else services.FEED_ALL
     page = Paginator(services.feed_for(request.user, scope), 15).get_page(request.GET.get('page'))
-    posts = services.decorate(page.object_list, request.user)
+    posts = [P.post(update, request.user, request) for update in services.decorate(page.object_list, request.user)]
+    next_page = page.next_page_number() if page.has_next() else None
     if request.GET.get('partial') == '1':
-        # "Show more" fetches the next page's cards and appends them.
-        return render(request, 'profiles/_post_page.html', {'posts': posts, 'page': page, 'scope': scope})
+        # "Show more" fetches the next page of posts and appends them.
+        return JsonResponse({'posts': posts, 'nextPage': next_page}, encoder=PropsEncoder)
 
     today = timezone.localdate()
-    return render(request, 'profiles/feed.html', {
-        'form': form, 'page': page, 'posts': posts, 'scope': scope,
-        **_network_sidebar(request),
-        'has_connections': bool(Connection.connected_user_ids(request.user)),
-        'suggestions': services.people_you_may_know(request.user),
-        'upcoming_events': Events.objects.filter(is_published=True)
-                                         .filter(Q(event_date__gte=today) | Q(event_end_date__gte=today))
-                                         .order_by('event_date')[:3],
-        'reactions': REACTIONS,
-    })
+    side = _network_sidebar(request)
+    my_profile = side.get('my_profile')
+    events = (Events.objects.filter(is_published=True)
+              .filter(Q(event_date__gte=today) | Q(event_end_date__gte=today)).order_by('event_date')[:3])
+    return render_page(request, 'Profiles/Feed', {
+        'side': P.sidebar(request, side),
+        'errors': form_errors(form),
+        'scope': scope,
+        'posts': posts,
+        'nextPage': next_page,
+        'canPost': bool(my_profile and my_profile.is_published and not my_profile.is_suspended),
+        'postVisibility': my_profile.updates_visibility if my_profile else 'members',
+        'hasConnections': bool(Connection.connected_user_ids(request.user)),
+        'suggestions': [P.card(p) for p in services.people_you_may_know(request.user)],
+        'events': [{'title': e.event_title, 'date': e.event_date, 'location': e.event_location,
+                    'url': reverse('events:detail', args=[e.pk])} for e in events],
+        'reactionKinds': P.REACTION_KINDS,
+    }, title='eProfiles feed')
 
 
 REACTIONS = [(kind, label, Reaction.ICONS[kind]) for kind, label in Reaction.KIND_CHOICES]
@@ -406,10 +489,12 @@ def post(request, pk):
     if not services.can_read(request.user, update):
         raise Http404('No such post.')
     decorated = services.decorate([update], request.user, comments_per_post=None)[0]
-    return render(request, 'profiles/post.html', {
-        'post': decorated, 'reactions': REACTIONS, 'full_thread': True,
-        'my_profile': Profile.objects.filter(user=request.user).first() if request.user.is_authenticated else None,
-    })
+    author = getattr(update.author, 'profile', None)
+    return render_page(request, 'Profiles/Post', {
+        'post': P.post(decorated, request.user, request),
+        'reactionKinds': P.REACTION_KINDS,
+    }, title=f'{author.full_name if author else "A member"} on ELTAN eProfiles',
+        description=update.text[:160])
 
 
 @login_required
@@ -428,10 +513,8 @@ def react(request, pk):
         decorated = services.decorate([update], request.user, comments_per_post=0)[0]
         return JsonResponse({
             'mine': mine,
-            'label': decorated.my_reaction_label,
-            'icon': decorated.my_reaction_icon,
             'total': decorated.reaction_total,
-            'kinds': [icon for _, icon in decorated.reaction_kinds],
+            'top': [kind for kind, _ in decorated.reaction_kinds],
         })
     return redirect(_safe_next(request, update.get_absolute_url()))
 
@@ -448,10 +531,8 @@ def comment(request, pk):
         messages.error(request, str(exc))
         return redirect(_safe_next(request, update.get_absolute_url()))
     if _wants_json(request):
-        html = render_to_string('profiles/_comment.html', {
-            'comment': new, 'post': update, 'next_url': _safe_next(request, update.get_absolute_url()),
-        }, request=request)
-        return JsonResponse({'html': html, 'total': Comment.shown().filter(update=update).count()})
+        return JsonResponse({'comment': P.comment(new, request.user),
+                             'total': Comment.shown().filter(update=update).count()}, encoder=PropsEncoder)
     return redirect(_safe_next(request, update.get_absolute_url()) + f'#comment-{new.pk}')
 
 
@@ -462,8 +543,12 @@ def delete_comment(request, pk):
     try:
         services.delete_comment(request.user, target)
     except services.NetworkError as exc:
+        if _wants_json(request):
+            return JsonResponse({'error': str(exc)}, status=400)
         messages.error(request, str(exc))
     else:
+        if _wants_json(request):
+            return JsonResponse({'ok': True, 'total': Comment.shown().filter(update=target.update).count()})
         messages.success(request, 'Comment deleted.')
     return redirect(_safe_next(request, target.update.get_absolute_url()))
 
@@ -473,6 +558,8 @@ def delete_comment(request, pk):
 def delete_update(request, pk):
     update = get_object_or_404(Update, pk=pk, author=request.user)
     update.delete()
+    if _wants_json(request):
+        return JsonResponse({'ok': True})
     messages.success(request, 'Your update has been deleted.')
     return redirect(_safe_next(request, reverse('profiles:home')))
 
@@ -517,4 +604,11 @@ def report(request, kind, pk):
 def notifications(request):
     items = list(Notification.objects.filter(user=request.user).select_related('actor__profile')[:50])
     Notification.objects.filter(user=request.user, read_at__isnull=True).update(read_at=timezone.now())
-    return render(request, 'profiles/notifications.html', {'items': items})
+    return render_page(request, 'Profiles/Notifications', {
+        'side': P.sidebar(request, _network_sidebar(request)),
+        'items': [{
+            'id': item.id, 'kind': item.kind, 'message': item.message, 'url': item.url,
+            'unread': item.read_at is None, 'createdAt': item.created_at,
+            'actor': P.person(getattr(item.actor, 'profile', None)) if item.actor_id else None,
+        } for item in items],
+    }, title='Notifications')

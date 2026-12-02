@@ -36,12 +36,18 @@ def _user(request):
     from profiles.services import unread_count
 
     name = user.get_full_name() or user.email
+    profile = getattr(user, 'profile', None) if hasattr(user, 'profile') else None
+    try:
+        photo = profile.photo.url if profile and profile.photo else None
+    except ValueError:
+        photo = None
     initials = ''.join(part[0] for part in (user.first_name, user.last_name) if part).upper() or name[:1].upper()
     return {
         'name': name,
         'firstName': user.first_name,
         'email': user.email,
         'initials': initials,
+        'photo': photo,
         'isStaff': user.is_staff,
         'unread': unread_count(user),
     }

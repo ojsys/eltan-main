@@ -92,7 +92,9 @@ class ProfileCreationTests(NetworkTestCase):
         self.client.force_login(self.make_user('other@example.com', 'Ade'))
         self.assertEqual(self.client.get(url).status_code, 404)
         self.client.force_login(owner)
-        self.assertContains(self.client.get(url), 'Only you can see this page')
+        props = self.client.get(url).inertia['props']
+        self.assertTrue(props['isOwner'])
+        self.assertFalse(props['profile']['published'])
 
     def test_publishing_needs_membership_by_default(self):
         guest = self.make_user('guest@example.com', member=False)
@@ -158,10 +160,10 @@ class VisibilityTests(NetworkTestCase):
     def test_searching_a_hidden_field_does_not_reveal_the_member(self):
         directory = reverse('profiles:directory')
         visitor = self.client.get(directory, {'q': 'Queen Amina'})
-        self.assertEqual(list(visitor.context['page'].object_list), [])
+        self.assertEqual(visitor.inertia['props']['people'], [])
         self.client.force_login(self.make_user('member@example.com', 'Ade'))
         member = self.client.get(directory, {'q': 'Queen Amina'})
-        self.assertEqual(list(member.context['page'].object_list), [self.profile])
+        self.assertEqual([p['username'] for p in member.inertia['props']['people']], [self.profile.username])
 
     def test_seo_metadata_on_a_published_profile(self):
         page = self.client.get(self.url)
@@ -181,7 +183,8 @@ class DirectoryTests(NetworkTestCase):
         Profile.for_user(self.make_user('hidden@example.com', 'Unpublished', 'Member'))
 
     def results(self, **params):
-        return list(self.client.get(reverse('profiles:directory'), params).context['page'].object_list)
+        people = self.client.get(reverse('profiles:directory'), params).inertia['props']['people']
+        return [Profile.objects.get(username=person['username']) for person in people]
 
     def test_only_published_profiles_are_listed(self):
         self.assertEqual(self.results(), [self.ade, self.ngozi])
@@ -391,7 +394,7 @@ class UpdateTests(NetworkTestCase):
     def test_only_web_links_are_accepted(self):
         self.client.force_login(self.ngozi_user)
         response = self.client.post(reverse('profiles:feed'), {'text': 'x', 'link': 'javascript:alert(1)'})
-        self.assertTrue(response.context['form'].errors.get('link'))
+        self.assertIn('link', response.inertia['props']['errors'])
         self.assertFalse(Update.objects.exists())
 
     def test_hidden_and_suspended_updates_disappear(self):
@@ -518,8 +521,11 @@ class EProfileEditorTests(NetworkTestCase):
         self.assertNotContains(page, "valid &quot;slug&quot;")
 
     def test_the_navbar_calls_it_eprofiles(self):
-        page = self.client.get(reverse('profiles:directory'))
-        self.assertContains(page, '>eProfiles</a>')
+        # The React header names the section; this page is React, so check the shared header's source.
+        from pathlib import Path
+        layout = Path(__file__).resolve().parent.parent / 'frontend' / 'src' / 'layouts' / 'SiteLayout.jsx'
+        self.assertIn("label: 'eProfiles'", layout.read_text())
+        self.assertIn('>eProfiles</a>', self.client.get(reverse('sigs')).content.decode())
 
 
 class FeedTests(NetworkTestCase):
@@ -536,12 +542,12 @@ class FeedTests(NetworkTestCase):
         self.post = services.post_update(self.ade, 'A phonics resource for colleagues')
 
     def test_eprofiles_opens_on_the_feed_for_members_and_the_directory_for_visitors(self):
-        self.assertTemplateUsed(self.client.get(reverse('profiles:home')), 'profiles/directory.html')
+        self.assertEqual(self.client.get(reverse('profiles:home')).inertia['component'], 'Profiles/Directory')
         self.client.force_login(self.ngozi)
-        page = self.client.get(reverse('profiles:home'))
-        self.assertTemplateUsed(page, 'profiles/feed.html')
-        self.assertContains(page, 'A phonics resource for colleagues')
-        self.assertContains(page, 'Start a post')
+        page = self.client.get(reverse('profiles:home')).inertia
+        self.assertEqual(page['component'], 'Profiles/Feed')
+        self.assertIn('A phonics resource for colleagues', [post['text'] for post in page['props']['posts']])
+        self.assertTrue(page['props']['canPost'])
 
     def test_each_authors_updates_setting_is_respected(self):
         Profile.objects.filter(user=self.ade).update(updates_visibility='members')
@@ -563,7 +569,7 @@ class FeedTests(NetworkTestCase):
         self.client.force_login(self.ngozi)
         body = self.client.post(reverse('profiles:react', args=[self.post.pk]), {'kind': 'insightful'},
                                 HTTP_ACCEPT='application/json').json()
-        self.assertEqual((body['mine'], body['label'], body['total']), ('insightful', 'Insightful', 1))
+        self.assertEqual((body['mine'], body['top'], body['total']), ('insightful', ['insightful'], 1))
 
     def test_unpublished_members_cannot_react_or_comment(self):
         self.client.force_login(self.guest)
@@ -577,9 +583,10 @@ class FeedTests(NetworkTestCase):
         body = self.client.post(reverse('profiles:comment', args=[self.post.pk]), {'text': 'Thank you, very useful!'},
                                 HTTP_ACCEPT='application/json').json()
         self.assertEqual(body['total'], 1)
-        self.assertIn('Thank you, very useful!', body['html'])
+        self.assertEqual(body['comment']['text'], 'Thank you, very useful!')
+        self.assertTrue(body['comment']['canDelete'])
         page = self.client.get(self.post.get_absolute_url())
-        self.assertContains(page, 'Thank you, very useful!')
+        self.assertEqual([c['text'] for c in page.inertia['props']['post']['comments']], ['Thank you, very useful!'])
         self.assertTrue(Notification.objects.filter(user=self.ade, kind=Notification.COMMENT).exists())
 
     def test_the_post_author_may_remove_a_comment_and_others_may_report_it(self):
@@ -604,9 +611,9 @@ class FeedTests(NetworkTestCase):
         for n in range(16):
             Update.objects.create(author=self.ngozi, text=f'Post {n}')
         self.client.force_login(self.ngozi)
-        part = self.client.get(reverse('profiles:home'), {'page': 2, 'partial': 1})
-        self.assertTemplateUsed(part, 'profiles/_post_page.html')
-        self.assertTemplateNotUsed(part, 'base.html')
+        part = self.client.get(reverse('profiles:home'), {'page': 2, 'partial': 1}).json()
+        self.assertEqual(len(part['posts']), 2)   # 18 posts in all: 15 on page one
+        self.assertIsNone(part['nextPage'])
 
     def test_return_addresses_stay_on_this_site(self):
         self.client.force_login(self.ngozi)
@@ -629,7 +636,8 @@ class NetworkPagesTests(NetworkTestCase):
         self.client.force_login(self.ngozi)
 
     def cards(self, page):
-        return {p.user_id: (p.conn_state, p.is_me) for p in page.context['page'].object_list}
+        users = {p.username: p.user_id for p in Profile.objects.all()}
+        return {users[p['username']]: (p['connection'] or None, p['isMe']) for p in page.inertia['props']['people']}
 
     def test_directory_cards_know_the_connection_state(self):
         page = self.client.get(reverse('profiles:directory'))
@@ -637,25 +645,57 @@ class NetworkPagesTests(NetworkTestCase):
         self.assertEqual(cards[self.ade.pk][0], 'received')
         self.assertEqual(cards[self.kemi.pk][0], None)
         self.assertTrue(cards[self.ngozi.pk][1])
-        self.assertContains(page, 'Accept')
 
     def test_cards_hide_an_institution_kept_from_this_viewer(self):
         Profile.objects.filter(user=self.kemi).update(institution_visibility='members')
         self.client.logout()
         page = self.client.get(reverse('profiles:directory'))
-        kemi = next(p for p in page.context['page'].object_list if p.user_id == self.kemi.pk)
-        self.assertEqual(kemi.card_institution, '')
+        username = Profile.objects.get(user=self.kemi).username
+        kemi = next(p for p in page.inertia['props']['people'] if p['username'] == username)
+        self.assertEqual(kemi['institution'], '')
 
     def test_my_network_opens_on_invitations_when_some_are_waiting(self):
-        page = self.client.get(reverse('profiles:connections'))
-        self.assertEqual(page.context['tab'], 'invitations')
-        self.assertContains(page, 'Ade Bello')
+        props = self.client.get(reverse('profiles:connections')).inertia['props']
+        self.assertEqual(props['tab'], 'invitations')
+        self.assertEqual([p['name'] for p in props['incoming']], ['Ade Bello'])
 
     def test_accepting_returns_to_the_page_it_came_from(self):
         connection = Connection.objects.get(requester=self.ade)
         response = self.client.post(reverse('profiles:respond', args=[connection.pk]),
                                     {'accept': '1', 'next': reverse('profiles:directory') + '?state=KD'})
         self.assertEqual(response['Location'], reverse('profiles:directory') + '?state=KD')
-        page = self.client.get(reverse('profiles:connections'))
-        self.assertEqual(page.context['tab'], 'connections')
-        self.assertEqual([p.user_id for p, _ in page.context['connected']], [self.ade.pk])
+        props = self.client.get(reverse('profiles:connections')).inertia['props']
+        self.assertEqual(props['tab'], 'connections')
+        self.assertEqual([p['username'] for p in props['connected']], [Profile.objects.get(user=self.ade).username])
+
+
+class ReactPropsPrivacyTests(NetworkTestCase):
+    """The React pages receive JSON: hidden fields must not be in it at all."""
+
+    def setUp(self):
+        super().setUp()
+        self.owner = self.make_user('hidden@example.com', 'Hauwa', 'Musa')
+        self.profile = self.published(
+            self.owner, institution='Queen Amina College', institution_visibility='private',
+            phone='08031234567', phone_visibility='members', bio='Teaches drama.', bio_visibility='private',
+        )
+
+    def test_a_visitor_gets_none_of_the_hidden_fields(self):
+        response = self.client.get(self.profile.get_absolute_url())
+        props = response.inertia['props']['profile']
+        self.assertEqual((props['institution'], props['phone'], props['bio'], props['email']), ('', '', '', ''))
+        html = response.content.decode()
+        for secret in ('Queen Amina College', '08031234567', 'Teaches drama', 'hidden@example.com'):
+            self.assertNotIn(secret, html)
+
+    def test_a_member_sees_members_fields_but_not_private_ones(self):
+        self.client.force_login(self.make_user('m@example.com', 'Ade'))
+        props = self.client.get(self.profile.get_absolute_url()).inertia['props']['profile']
+        self.assertEqual(props['phone'], '08031234567')
+        self.assertEqual(props['institution'], '')
+
+    def test_the_owner_sees_everything_with_visibility_chips(self):
+        self.client.force_login(self.owner)
+        props = self.client.get(self.profile.get_absolute_url()).inertia['props']
+        self.assertEqual(props['profile']['institution'], 'Queen Amina College')
+        self.assertEqual(props['chips']['bio']['value'], 'private')

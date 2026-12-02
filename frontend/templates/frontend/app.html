@@ -6,10 +6,12 @@
     <title inertia>{% if page_title %}{{ page_title }} | {% endif %}{{ site_settings.site_name|default:"ELTAN" }}</title>
     <meta name="description" content="{{ page_description|default:'English Language Teachers Association of Nigeria. Conferences, training, resources and a national network of English language teachers.' }}" inertia="description">
     <meta property="og:site_name" content="ELTAN">
-    <meta property="og:title" content="{{ page_title|default:'ELTAN' }}">
+    <meta property="og:title" content="{% if page_title %}{{ page_title }} | {% endif %}ELTAN">
     <meta property="og:description" content="{{ page_description|default:'English Language Teachers Association of Nigeria' }}">
     <meta name="theme-color" content="#E67918">
     {% if noindex %}<meta name="robots" content="noindex, nofollow">{% endif %}
+    {% if canonical %}<link rel="canonical" href="{{ canonical }}"><meta property="og:url" content="{{ canonical }}">{% endif %}
+    {% if og_image %}<meta property="og:image" content="{{ og_image }}"><meta name="twitter:card" content="summary">{% endif %}
     <link rel="icon" href="{% if site_settings.favicon %}{{ site_settings.favicon.url }}{% else %}{% static 'images/logo-eltan.jpeg' %}{% endif %}">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>

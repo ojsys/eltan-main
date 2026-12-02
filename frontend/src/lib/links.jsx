@@ -20,6 +20,8 @@ const REACT_PAGES = [
   /^\/(subscribe_success|subscription_pending)\/$/,
   /^\/complete-subscription-payment\/\d+\/$/,
   /^\/portfolio\/(add\/|settings\/|\d+\/edit\/)?$/,
+  /^\/members\/(directory\/|connections\/|notifications\/|posts\/\d+\/)?$/,
+  /^\/members\/[\w-]+\/$/,
 ]
 
 export function isReactPage(href) {

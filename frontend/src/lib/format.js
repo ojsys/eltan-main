@@ -41,3 +41,17 @@ export function dateParts(value) {
 export function compactNumber(n) {
   return new Intl.NumberFormat('en', { notation: n >= 10000 ? 'compact' : 'standard' }).format(n)
 }
+
+/** Compact age as social feeds show it: now, 5m, 3h, 2d, 3w, then the date. */
+export function ago(value) {
+  if (!value) return ''
+  const then = new Date(value)
+  const seconds = (Date.now() - then.getTime()) / 1000
+  if (seconds < 60) return 'now'
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`
+  if (seconds < 7 * 86400) return `${Math.floor(seconds / 86400)}d`
+  if (seconds < 35 * 86400) return `${Math.floor(seconds / (7 * 86400))}w`
+  const sameYear = then.getFullYear() === new Date().getFullYear()
+  return then.toLocaleDateString('en-GB', sameYear ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' })
+}
