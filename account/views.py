@@ -1,4 +1,5 @@
 from django.shortcuts import render, redirect, get_object_or_404
+from django.urls import reverse
 from .forms import CustomUserCreationForm, CustomAuthenticationForm, MemberSignupForm
 from django.contrib.auth import get_user_model, login as auth_login, logout
 from django.contrib import messages
@@ -10,26 +11,41 @@ from django.utils.html import strip_tags
 
 
 # All Auth Views Here
+#
+# Login, registration and password reset are React pages (frontend/src/pages/Auth).
+# The forms post back here as ordinary form data; Django validates exactly as
+# before and the errors go back to the page as props.
+
+from django.contrib.auth import views as auth_views
+from frontend.inertia import form_errors, location, render_page, safe_next
+
+
+def _after_login(user):
+    """Where a member lands after signing in or joining."""
+    subscription = Subscription.objects.filter(user=user).last()
+    if subscription and subscription.payment_status == 'paid':
+        return reverse('dash')
+    if subscription:
+        return reverse('subscription_pending')
+    return reverse('subscribe')
+
 
 def login(request):
+    if request.user.is_authenticated and request.method != 'POST':
+        return location(request, safe_next(request, reverse('dash')))
     if request.method == 'POST':
         form = CustomAuthenticationForm(request, data=request.POST)
         if form.is_valid():
             user = form.get_user()
             auth_login(request, user)
-            subscription = Subscription.objects.filter(user=user).last()  # Use the directly obtained user object
-            if subscription and subscription.payment_status == 'paid':
-                return redirect('dash')
-            elif subscription and subscription.payment_status != 'paid':
-                return redirect('subscription_pending')
-            else:
-                return redirect('subscribe')
-        else:
-            # Add error handling to give feedback on why login failed
-            messages.error(request, "Invalid login details")
+            return location(request, safe_next(request, _after_login(user)))
     else:
         form = CustomAuthenticationForm()
-    return render(request, 'account/login.html', {'title': 'ELTAN', 'form': form})
+    return render_page(request, 'Auth/Login', {
+        'errors': form_errors(form),
+        'email': request.POST.get('username', ''),
+        'next': safe_next(request, ''),
+    }, title='Sign in')
 
 
 def register(request):
@@ -38,51 +54,90 @@ def register(request):
         if form.is_valid():
             user = form.save()
 
-            # Update MemberProfile with phone number and state
-            # (Profile is automatically created by signal)
-            phone_number = form.cleaned_data.get('phone_number')
-            state = form.cleaned_data.get('state')
-
+            # The profile is created by a signal; it holds the phone and state.
             profile = MemberProfile.objects.get(user=user)
-            profile.phone_number = phone_number
-            profile.state = state
+            profile.phone_number = form.cleaned_data.get('phone_number')
+            profile.state = form.cleaned_data.get('state')
             profile.save()
 
             auth_login(request, user)
 
-            # Send welcome email
-            subject = 'Welcome to ELTAN'
             html_message = render_to_string('emails/welcome_email.html', {
                 'email': user.email,
-                'password': form.cleaned_data['password1']  # Be cautious with sending passwords via email
+                'password': form.cleaned_data['password1'],
             })
-            plain_message = strip_tags(html_message)
-            from_email = settings.DEFAULT_FROM_EMAIL
-            to_email = user.email
-
             try:
-                send_mail(
-                    subject,
-                    plain_message,
-                    from_email,
-                    [to_email],
-                    html_message=html_message,
-                    fail_silently=False,
-                )
-                messages.success(request, "Registration successful. Welcome email sent!")
+                send_mail('Welcome to ELTAN', strip_tags(html_message), settings.DEFAULT_FROM_EMAIL,
+                          [user.email], html_message=html_message, fail_silently=False)
+                messages.success(request, "Welcome to ELTAN! Your account is ready.")
             except Exception as e:
-                messages.warning(request, "Registration successful, but we couldn't send the welcome email. Please contact support.")
-                # Log the error for debugging
+                messages.warning(request, "Your account is ready, but we couldn't send the welcome email.")
                 print(f"Error sending email: {str(e)}")
-
-
-            return redirect('subscribe')
-        else:
-            messages.error(request, "Registration failed. Please correct the form errors.")
+            return location(request, reverse('subscribe'))
     else:
         form = CustomUserCreationForm()
 
-    return render(request, 'account/register.html', {'title': 'ELTAN', 'form': form})
+    def choices(field):
+        return [{'value': value, 'label': label} for value, label in form.fields[field].choices if value]
+
+    return render_page(request, 'Auth/Register', {
+        'errors': form_errors(form),
+        'values': {key: request.POST.get(key, '') for key in
+                   ('email', 'first_name', 'last_name', 'gender', 'phone_number', 'state')},
+        'genders': choices('gender'),
+        'states': choices('state'),
+        'passwordHelp': [str(text) for text in _password_help()],
+    }, title='Join ELTAN')
+
+
+def _password_help():
+    from django.contrib.auth.password_validation import password_validators_help_texts
+    return password_validators_help_texts()
+
+
+class _ReactAuthPage:
+    """Render one of Django's password views as a React page."""
+
+    component = ''
+    title = ''
+
+    def render_to_response(self, context, **response_kwargs):
+        form = context.get('form')
+        props = {'errors': form_errors(form) if form is not None else {}}
+        props.update(self.page_props(context))
+        return render_page(self.request, self.component, props, title=self.title)
+
+    def page_props(self, context):
+        return {}
+
+
+class PasswordResetView(_ReactAuthPage, auth_views.PasswordResetView):
+    component, title = 'Auth/PasswordReset', 'Reset your password'
+
+    def page_props(self, context):
+        return {'step': 'request', 'email': self.request.POST.get('email', '')}
+
+
+class PasswordResetDoneView(_ReactAuthPage, auth_views.PasswordResetDoneView):
+    component, title = 'Auth/PasswordReset', 'Check your email'
+
+    def page_props(self, context):
+        return {'step': 'sent'}
+
+
+class PasswordResetConfirmView(_ReactAuthPage, auth_views.PasswordResetConfirmView):
+    component, title = 'Auth/PasswordReset', 'Choose a new password'
+
+    def page_props(self, context):
+        return {'step': 'choose' if context.get('validlink') else 'invalid',
+                'passwordHelp': [str(text) for text in _password_help()]}
+
+
+class PasswordResetCompleteView(_ReactAuthPage, auth_views.PasswordResetCompleteView):
+    component, title = 'Auth/PasswordReset', 'Password changed'
+
+    def page_props(self, context):
+        return {'step': 'done'}
 
 
 

@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+/* ELTAN design tokens. Orange is the brand; warm neutrals carry everything else. */
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  --color-brand-50: #fff7ed;
+  --color-brand-100: #ffecd6;
+  --color-brand-200: #fed4a9;
+  --color-brand-300: #fcb472;
+  --color-brand-400: #f7923d;
+  --color-brand-500: #e67918;
+  --color-brand-600: #c9620e;
+  --color-brand-700: #a54b0e;
+  --color-brand-800: #843d12;
+  --color-brand-900: #6b3312;
+
+  --color-ink: #17181a;
+  --color-night: #141210;
+  --color-paper: #fbfaf8;
+  --color-line: #ebe6df;
+
+  --radius-card: 1.25rem;
+  --shadow-card: 0 1px 2px rgb(23 24 26 / 0.04), 0 0 0 1px rgb(23 24 26 / 0.05);
+  --shadow-lift: 0 12px 32px -8px rgb(23 24 26 / 0.16), 0 0 0 1px rgb(23 24 26 / 0.05);
+
+  --animate-fade-up: fade-up 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  --animate-toast: toast-in 0.35s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+
+  @keyframes fade-up {
+    from { opacity: 0; transform: translateY(14px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes toast-in {
+    from { opacity: 0; transform: translateY(-8px) scale(0.98); }
+    to { opacity: 1; transform: none; }
+  }
+}
+
+@layer base {
+  html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+  body { @apply bg-paper font-sans text-ink antialiased; }
+  ::selection { background: var(--color-brand-200); }
+  :focus-visible { outline: 2px solid var(--color-brand-500); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+  }
+}
+
+/* Rich text written in the admin (CKEditor): news stories, FAQ answers, event copy. */
+@layer components {
+  .prose-eltan { @apply text-[1.02rem] leading-relaxed text-stone-700; }
+  .prose-eltan > * + * { @apply mt-4; }
+  .prose-eltan h2 { @apply mt-8 text-2xl font-bold tracking-tight text-ink; }
+  .prose-eltan h3 { @apply mt-6 text-xl font-bold text-ink; }
+  .prose-eltan a { @apply font-medium text-brand-700 underline decoration-brand-300 underline-offset-2 hover:decoration-brand-600; }
+  .prose-eltan ul { @apply list-disc space-y-1.5 pl-5; }
+  .prose-eltan ol { @apply list-decimal space-y-1.5 pl-5; }
+  .prose-eltan li::marker { color: var(--color-brand-500); }
+  .prose-eltan img { @apply h-auto max-w-full rounded-xl; }
+  .prose-eltan blockquote { @apply border-l-4 border-brand-300 pl-4 italic text-stone-600; }
+  .prose-eltan table { @apply w-full text-sm; }
+  .prose-eltan td, .prose-eltan th { @apply border border-line px-3 py-2; }
+  .prose-eltan strong { @apply font-semibold text-ink; }
+}
