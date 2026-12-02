@@ -541,3 +541,77 @@ class ConferencePagesTests(TestCase):
         page = self.client.get(reverse('sponsor_application', args=[self.conference.pk]) + '?level=gold')
         fields = {f['name']: f for f in page.inertia['props']['form']['fields']}
         self.assertEqual(fields['level']['value'], 'gold')
+
+
+class CommunityPagesTests(TestCase):
+    """SIGs, resources, newsletters and the staff payments screen as React pages."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from django.core.files.base import ContentFile
+        from .models import Resource, Sigs
+        User = get_user_model()
+        cls.member = User.objects.create_user(email='m@example.com', password='x', first_name='Ada', last_name='Obi', gender='Female')
+        cls.staff = User.objects.create_user(email='s@example.com', password='x', first_name='Sam', last_name='Eze', gender='Male', is_staff=True)
+        cls.sig = Sigs.objects.create(title='Phonics', description='<p>Sounds first.</p>')
+        cls.open_resource = Resource.objects.create(title='Lesson plans', file=ContentFile(b'zip', name='plans.zip'))
+        cls.members_only = Resource.objects.create(title='Exam bank', is_public=False, file=ContentFile(b'zip', name='bank.zip'))
+
+    def test_joining_a_sig_takes_a_post(self):
+        self.client.force_login(self.member)
+        url = reverse('join_sig', args=[self.sig.pk])
+        self.assertEqual(self.client.get(url).status_code, 405)
+        self.client.post(url)
+        self.assertTrue(self.sig.is_member(self.member))
+        page = self.client.get(reverse('sig_detail', args=[self.sig.pk]))
+        self.assertTrue(page.inertia['props']['sig']['joined'])
+        self.assertEqual([m['name'] for m in page.inertia['props']['members']], ['Ada Obi'])
+        self.client.post(reverse('leave_sig', args=[self.sig.pk]))
+        self.assertFalse(self.sig.is_member(self.member))
+
+    def test_sig_member_names_are_for_signed_in_visitors(self):
+        from .models import SigsRegistration
+        SigsRegistration.objects.create(user=self.member, sig=self.sig)
+        page = self.client.get(reverse('sig_detail', args=[self.sig.pk]))
+        self.assertEqual(page.inertia['props']['members'], [])
+        self.assertEqual(page.inertia['props']['sig']['members'], 1)
+
+    def test_only_staff_create_sigs(self):
+        self.client.force_login(self.member)
+        self.assertRedirects(self.client.get(reverse('add_sig')), reverse('sigs'))
+        self.client.force_login(self.staff)
+        self.assertEqual(self.client.get(reverse('add_sig')).inertia['component'], 'Sigs/Create')
+
+    def test_a_public_resource_downloads_and_is_counted(self):
+        response = self.client.post(reverse('download-resource', args=[self.open_resource.pk]),
+                                    {'name': 'Ada Obi', 'email': 'ada@example.com'})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('attachment', response['Content-Disposition'])
+        self.open_resource.refresh_from_db()
+        self.assertEqual(self.open_resource.download_count, 1)
+
+    def test_a_members_only_resource_needs_a_current_membership(self):
+        url = reverse('download-resource', args=[self.members_only.pk])
+        details = {'name': 'Ada Obi', 'email': 'ada@example.com'}
+        self.assertRedirects(self.client.post(url, details), reverse('resource'))
+        listing = self.client.get(reverse('resource')).inertia['props']['resources']
+        self.assertFalse({r['title']: r for r in listing}['Exam bank']['canDownload'])
+
+        self.member.is_subscribed = True
+        self.member.save(update_fields=['is_subscribed'])
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.post(url, details).status_code, 200)
+
+    def test_the_staff_payments_screen_is_staff_only(self):
+        url = reverse('conference_verification')
+        self.client.force_login(self.member)
+        self.assertNotEqual(self.client.get(url).status_code, 200)
+        self.client.force_login(self.staff)
+        page = self.client.get(url)
+        self.assertEqual(page.inertia['component'], 'Staff/ConferencePayments')
+        self.assertIn('summary', page.inertia['props'])
+
+    def test_the_staff_actions_only_return_to_this_site(self):
+        self.client.force_login(self.staff)
+        response = self.client.post(reverse('send_conference_tickets'), {'next': 'https://evil.example/'})
+        self.assertRedirects(response, reverse('conference_verification'), fetch_redirect_response=False)

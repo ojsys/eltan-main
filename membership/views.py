@@ -207,84 +207,111 @@ def about(request):
                                    "Nigeria's education system. Our vision, mission, history and leadership.")
 
 ################### Display SIGs #################################
-def sigs(request):
-    """Display all active SIGs"""
-    sigs = Sigs.objects.filter(is_active=True)
-    user_sigs = []
-
-    if request.user.is_authenticated:
-        # Get list of SIG IDs user is already a member of
-        user_sigs = list(request.user.sig_memberships.values_list('sig_id', flat=True))
-
-    context = {
-        'title': 'ELTAN - Special Interest Groups',
-        'sigs': sigs,
-        'user_sigs': user_sigs
+def _sig_card(sig, joined):
+    from frontend import serializers as ser
+    return {
+        'id': sig.pk, 'title': sig.title, 'excerpt': ser.excerpt(sig.description, 30),
+        'image': ser.media_url(sig.image), 'featured': sig.is_featured,
+        'moderator': sig.moderator.get_full_name() if sig.moderator_id else '',
+        'members': sig.member_count, 'joined': joined,
+        'url': reverse('sig_detail', args=[sig.pk]),
     }
-    return render(request, 'membership/sigs.html', context)
+
+
+def sigs(request):
+    """All active Special Interest Groups."""
+    from frontend.inertia import render_page
+
+    joined = set()
+    if request.user.is_authenticated:
+        joined = set(request.user.sig_memberships.values_list('sig_id', flat=True))
+    groups = Sigs.objects.filter(is_active=True).select_related('moderator')
+    return render_page(request, 'Sigs/List', {
+        'sigs': [_sig_card(sig, sig.pk in joined) for sig in groups],
+        'canCreate': request.user.is_staff,
+        'createUrl': reverse('add_sig'),
+    }, title='Special Interest Groups',
+        description='ELTAN Special Interest Groups: communities of teachers around a shared area of practice.')
+
 
 def sig_detail(request, pk):
-    """Display detailed view of a specific SIG"""
-    sig = get_object_or_404(Sigs, pk=pk)
-    members = sig.get_members()
-    is_member = sig.is_member(request.user) if request.user.is_authenticated else False
+    """One SIG: what it is about, who moderates it, and who belongs."""
+    from frontend import serializers as ser
+    from frontend.inertia import render_page
+    from profiles.props import person
 
-    context = {
-        'title': f'ELTAN - {sig.title}',
-        'sig': sig,
+    sig = get_object_or_404(Sigs.objects.select_related('moderator'), pk=pk)
+    is_member = sig.is_member(request.user)
+    members = []
+    if request.user.is_authenticated:
+        # Names are for fellow members of the association, not the open web.
+        for user in sig.get_members().select_related('profile').order_by('first_name', 'last_name'):
+            profile = getattr(user, 'profile', None)
+            members.append(person(profile) if profile else {
+                'name': user.get_full_name() or 'ELTAN member', 'url': None, 'photo': None,
+                'initials': ((user.first_name or ' ')[0] + (user.last_name or ' ')[0]).strip().upper(),
+                'headline': '',
+            })
+    moderator = sig.moderator
+    return render_page(request, 'Sigs/Detail', {
+        'sig': {
+            **_sig_card(sig, is_member),
+            'description': sig.description or '',
+            'active': sig.is_active,
+            'moderator': {'name': moderator.get_full_name(), 'email': moderator.email if request.user.is_authenticated else '',
+                          'profile': person(getattr(moderator, 'profile', None))} if moderator else None,
+        },
         'members': members,
-        'is_member': is_member,
-        'member_count': sig.member_count,
-    }
-    return render(request, 'membership/sig_detail.html', context)
+        'signedIn': request.user.is_authenticated,
+        'urls': {
+            'join': reverse('join_sig', args=[sig.pk]), 'leave': reverse('leave_sig', args=[sig.pk]),
+            'login': f"{reverse('login')}?next={reverse('sig_detail', args=[sig.pk])}", 'all': reverse('sigs'),
+        },
+    }, title=sig.title, description=ser.excerpt(sig.description, 30), image=ser.media_url(sig.image))
+
 
 @login_required
+@require_POST
 def join_sig(request, pk):
-    """Allow authenticated user to join a SIG"""
+    """Join a SIG. A POST, so that no link elsewhere can sign a member up."""
     sig = get_object_or_404(Sigs, pk=pk, is_active=True)
-
-    # Check if user is already a member
     if not sig.is_member(request.user):
         SigsRegistration.objects.create(user=request.user, sig=sig)
-        messages.success(request, f'You have successfully joined {sig.title}!')
+        messages.success(request, f'You have joined {sig.title}.')
     else:
         messages.info(request, f'You are already a member of {sig.title}.')
-
     return redirect('sig_detail', pk=pk)
 
-@login_required
-def leave_sig(request, pk):
-    """Allow authenticated user to leave a SIG"""
-    sig = get_object_or_404(Sigs, pk=pk)
 
-    # Remove membership if it exists
-    membership = SigsRegistration.objects.filter(user=request.user, sig=sig).first()
-    if membership:
-        membership.delete()
+@login_required
+@require_POST
+def leave_sig(request, pk):
+    sig = get_object_or_404(Sigs, pk=pk)
+    deleted, _ = SigsRegistration.objects.filter(user=request.user, sig=sig).delete()
+    if deleted:
         messages.success(request, f'You have left {sig.title}.')
     else:
         messages.info(request, f'You are not a member of {sig.title}.')
-
     return redirect('sig_detail', pk=pk)
 
-# Add Sigs (Admin functionality - should be restricted)
+
 @login_required
 def add_sigs(request):
-    """Create a new SIG (should be admin-only)"""
+    """Create a SIG. Staff only."""
+    from frontend.forms import form_schema
+    from frontend.inertia import render_page
+
     if not request.user.is_staff:
         messages.error(request, 'You do not have permission to create SIGs.')
         return redirect('sigs')
-
-    if request.method == 'POST':
-        form = SigsForm(request.POST or None, request.FILES)
-        if form.is_valid():
-            form.save()
-            messages.success(request, 'SIG created successfully!')
-            return redirect('sigs')
-    else:
-        form = SigsForm()
-    context = {'form': form, 'title': 'Create New SIG'}
-    return render(request, 'membership/add_sigs.html', context)
+    form = SigsForm(request.POST or None, request.FILES or None)
+    if request.method == 'POST' and form.is_valid():
+        sig = form.save()
+        messages.success(request, f'"{sig.title}" created.')
+        return redirect('sig_detail', pk=sig.pk)
+    return render_page(request, 'Sigs/Create', {
+        'form': form_schema(form), 'action': reverse('add_sig'), 'back': reverse('sigs'),
+    }, title='Create a SIG', noindex=True)
 
 ################## Dashboard Display #######################
 @login_required
@@ -1320,7 +1347,7 @@ def send_conference_tickets(request):
     normal catch-up. 'all' re-sends to every confirmed registration, for when
     the earlier emails went out broken.
     """
-    redirect_to = request.POST.get('next') or reverse('conference_verification')
+    redirect_to = _staff_next(request)
     conference_id = request.POST.get('conference') or ''
     scope = request.POST.get('scope', 'missing')
 
@@ -1681,16 +1708,44 @@ def conference_verification(request):
         ),
     )
 
-    context = {
-        'registrations': registrations,
-        'conferences': EltanConference.objects.order_by('-start_date'),
-        'selected_conference': conference_id,
-        'selected_status': status,
-        'query': query,
-        'status_choices': EltanConferenceRegistration.PAYMENT_STATUS_CHOICES,
-        'summary': summary,
-    }
-    return render(request, 'membership/conference_verification.html', context)
+    from frontend.inertia import render_page
+
+    def row(r):
+        reference = r.paystack_ref or r.payment_reference or ''
+        name = f'{r.user.first_name} {r.user.last_name}' if r.user_id else f'{r.first_name} {r.last_name}'
+        return {
+            'id': r.pk, 'name': name.strip() or r.contact_email, 'email': r.contact_email or '', 'phone': r.phone or '',
+            'conference': r.conference.title, 'type': r.get_registration_type_display(),
+            'amount': float(r.amount_paid or 0), 'reference': reference,
+            'proofUrl': r.payment_proof.url if r.payment_proof else None,
+            'status': r.payment_status, 'ticket': r.ticket_id or '', 'registeredAt': r.registered_at,
+            'ticketSent': bool(r.receipt_sent_at), 'ticketError': (r.receipt_error or '')[:200],
+            'verifiedBy': (r.verified_by.get_full_name() or r.verified_by.email) if r.verified_by_id else '',
+            'urls': {
+                'confirm': reverse('confirm_conference_payment', args=[r.pk]),
+                'reject': reverse('reject_conference_payment', args=[r.pk]),
+                'resend': reverse('resend_conference_ticket', args=[r.pk]),
+            },
+        }
+
+    total = registrations.count()
+    page = max(1, int(request.GET.get('page') or 1)) if (request.GET.get('page') or '1').isdigit() else 1
+    per_page = 50
+    rows = registrations[(page - 1) * per_page: page * per_page]
+    return render_page(request, 'Staff/ConferencePayments', {
+        'registrations': [row(r) for r in rows],
+        'page': page, 'pages': max(1, -(-total // per_page)), 'count': total,
+        'conferences': [{'id': c.pk, 'label': f'{c.title} ({c.start_date:%Y})'}
+                        for c in EltanConference.objects.order_by('-start_date')],
+        'filters': {'conference': conference_id, 'status': status, 'q': query},
+        'summary': {key: float(value or 0) if key == 'revenue' else (value or 0) for key, value in summary.items()},
+        'urls': {'sendTickets': reverse('send_conference_tickets'), 'self': reverse('conference_verification')},
+    }, title='Conference payments', noindex=True)
+
+
+def _staff_next(request):
+    from frontend.inertia import safe_next
+    return safe_next(request, reverse('conference_verification'))
 
 
 def _verify_with_paystack(reference, registration):
@@ -1761,7 +1816,7 @@ def confirm_conference_payment(request, pk):
     """Confirm a pending payment. Auto-verifies Paystack when a reference exists;
     confirms a bank/manual payment on staff trust otherwise."""
     registration = get_object_or_404(EltanConferenceRegistration, pk=pk)
-    redirect_to = request.POST.get('next') or reverse('conference_verification')
+    redirect_to = _staff_next(request)
 
     if registration.payment_status == 'completed':
         messages.info(request, f"This registration is already confirmed (Ticket {registration.ticket_id}).")
@@ -1804,7 +1859,7 @@ def confirm_conference_payment(request, pk):
 def reject_conference_payment(request, pk):
     """Mark a registration's payment as failed."""
     registration = get_object_or_404(EltanConferenceRegistration, pk=pk)
-    redirect_to = request.POST.get('next') or reverse('conference_verification')
+    redirect_to = _staff_next(request)
     if registration.payment_status == 'completed':
         messages.error(request, "This registration is already confirmed and cannot be rejected here.")
         return redirect(redirect_to)
@@ -1819,7 +1874,7 @@ def reject_conference_payment(request, pk):
 def resend_conference_ticket(request, pk):
     """Re-send the ticket/receipt email for a confirmed registration."""
     registration = get_object_or_404(EltanConferenceRegistration, pk=pk)
-    redirect_to = request.POST.get('next') or reverse('conference_verification')
+    redirect_to = _staff_next(request)
 
     if registration.payment_status != 'completed':
         messages.error(request, "A ticket can only be sent for a confirmed payment.")
@@ -2737,49 +2792,69 @@ def verifiedcert(request):
 ################################################################
 # # Download Recourses View
 @csrf_exempt  # Use this to bypass CSRF token requirement for demonstration purposes only.
+def _is_member(user):
+    return user.is_authenticated and getattr(user, 'is_subscribed', False)
+
+
+def _may_download(user, resource):
+    """A resource marked members-only is for subscribed members (see Resource.is_public)."""
+    return resource.is_public or _is_member(user)
+
+
+@require_POST
 def download_resource(request, resource_id):
+    """Record who is downloading, then hand over the file."""
     resource = get_object_or_404(Resource, id=resource_id)
-    if request.method == 'POST':
-        form = DownloadForm(request.POST)
-        if form.is_valid():
-            download = form.save(commit=False)
-            download.resource = resource
-            download.save()
-            
-            # Redirect to the resource list with a message
-            #messages.success(request, "The resource has been successfully downloaded.")
-            #return redirect('resource')
-            # Handle zip file download
-            zip_file_path = resource.file.path  # Assuming the file is a zip
-            response = HttpResponse(open(zip_file_path, 'rb'), content_type='application/zip')
-            response['Content-Disposition'] = f'attachment; filename="{os.path.basename(zip_file_path)}"'
-            return response
-    else:
-        form = DownloadForm()
-
-    return render(request, 'membership/download_page.html', {'form': form, 'resource': resource})
-
+    if not _may_download(request.user, resource):
+        messages.error(request, f'"{resource.title}" is for ELTAN members. Sign in with a current membership to download it.')
+        return redirect('resource')
+    form = DownloadForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, 'Enter your name and a valid email address to download.')
+        return redirect('resource')
+    download = form.save(commit=False)
+    download.resource = resource
+    download.save()
+    Resource.objects.filter(pk=resource.pk).update(download_count=models.F('download_count') + 1)
+    return FileResponse(resource.file.open('rb'), as_attachment=True, filename=os.path.basename(resource.file.name))
 
 
 def resource_list(request):
-    resources = Resource.objects.all()
-    return render(request, 'membership/resource_list.html', {'resources': resources})
-    
+    from frontend import serializers as ser
+    from frontend.inertia import render_page
+
+    resources = Resource.objects.all().order_by('-is_featured', '-created_at')
+    member = _is_member(request.user)
+    return render_page(request, 'Resources/List', {
+        'resources': [{
+            'id': r.pk, 'title': r.title, 'description': r.description, 'category': r.get_category_display(),
+            'categoryKey': r.category, 'thumbnail': ser.media_url(r.thumbnail), 'featured': r.is_featured,
+            'size': r.file_size, 'downloads': r.download_count, 'membersOnly': not r.is_public,
+            'canDownload': r.is_public or member, 'url': reverse('download-resource', args=[r.pk]),
+        } for r in resources],
+        'me': {'name': request.user.get_full_name(), 'email': request.user.email} if request.user.is_authenticated else None,
+        'urls': {'login': f"{reverse('login')}?next={reverse('resource')}", 'join': reverse('subscribe')},
+    }, title='Teaching resources', description='Free teaching resources from ELTAN for English language teachers.')
+
+
 ####### Newsletter
 
 def newsletter_list(request):
-    newsletters = Newsletter.objects.filter(is_published=True)
-    years = newsletters.values_list('year', flat=True).distinct().order_by('-year')
-    
-    # Group newsletters by year
-    newsletters_by_year = {}
-    for year in years:
-        newsletters_by_year[year] = newsletters.filter(year=year)
-    
-    context = {
-        'newsletters_by_year': newsletters_by_year
-    }
-    return render(request, 'membership/newsletter_list.html', context)
+    from frontend import serializers as ser
+    from frontend.inertia import render_page
+
+    newsletters = Newsletter.objects.filter(is_published=True).order_by('-year', '-month')
+    years = {}
+    for n in newsletters:
+        years.setdefault(n.year, []).append({
+            'id': n.pk, 'title': n.title, 'month': n.get_month_display(), 'description': n.description or '',
+            'thumbnail': ser.media_url(n.thumbnail), 'size': n.file_size, 'featured': n.is_featured,
+            'url': reverse('download_newsletter', args=[n.pk]),
+        })
+    return render_page(request, 'Resources/Newsletters', {
+        'years': [{'year': year, 'items': items} for year, items in years.items()],
+    }, title='Newsletters', description='The ELTAN newsletter archive.')
+
 
 def download_newsletter(request, pk):
     newsletter = get_object_or_404(Newsletter, pk=pk, is_published=True)
