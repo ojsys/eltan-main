@@ -126,9 +126,20 @@ def workspace(request, row, decision_form):
     }
 
 
-def form_page(row, *, heading, intro, action, submit, parts, side=None, back=None):
-    """A form about one manuscript (React: Journal/Editor/FormPage)."""
+def form_page(row, *, heading, intro, action, submit, parts, side=None, back=None,
+              notices=None, alternate=None, preview=None, eyebrow=''):
+    """A form about one manuscript, issue or article (React: Journal/Editor/FormPage).
+
+    notices: [{tone, title, body}] shown above the form; alternate: a second
+    submit button {label, name}; preview: {'html', 'title', 'intro'} trusted
+    typeset HTML shown below the form; a part may carry 'rowHeaders' (one
+    [{title, meta, url}] per formset row).
+    """
     return {
+        'eyebrow': eyebrow,
+        'notices': notices or [],
+        'alternate': alternate,
+        'preview': preview,
         'manuscript': manuscript(row) if row else None,
         'heading': heading, 'intro': intro, 'action': action, 'submit': submit,
         'parts': [{**part, 'form': form_schema(part['form'])} if 'form' in part

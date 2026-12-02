@@ -163,7 +163,7 @@ function useFormsetState(fs) {
   return [rows, setRows, add]
 }
 
-function FormsetFields({ fs, state, title, itemLabel = 'entry' }) {
+function FormsetFields({ fs, state, title, itemLabel = 'entry', rowHeaders, fixedRows }) {
   const [rows, setRows, add] = state
   const live = rows.filter((r) => !r.deleted).length
   const update = (i, change) => setRows((list) => list.map((r, j) => (j === i ? { ...r, ...change } : r)))
@@ -178,11 +178,16 @@ function FormsetFields({ fs, state, title, itemLabel = 'entry' }) {
         </div>
       ) : (
         <div key={row.key} className="rounded-2xl p-4 ring-1 ring-line">
-          <div className="mb-3 flex items-center justify-between">
-            <span className="text-xs font-bold tracking-wider text-stone-500 uppercase">{itemLabel} {i + 1}</span>
-            {(fs.canDelete || !row.existing) && live > Math.max(fs.min || 0, 1) && (
+          <div className="mb-3 flex items-start justify-between gap-3">
+            {rowHeaders?.[i] ? (
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-semibold">{rowHeaders[i].title}</span>
+                <span className="block text-xs text-stone-500">{rowHeaders[i].meta}{rowHeaders[i].url && <> · <a href={rowHeaders[i].url} className="font-semibold text-brand-700 hover:underline">Edit in full</a></>}</span>
+              </span>
+            ) : <span className="text-xs font-bold tracking-wider text-stone-500 uppercase">{itemLabel} {i + 1}</span>}
+            {(fs.canDelete || !row.existing) && (fixedRows || live > Math.max(fs.min || 0, 1)) && (
               <button type="button" onClick={() => (row.existing ? update(i, { deleted: true }) : setRows((list) => list.filter((_, j) => j !== i)))}
-                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-sm font-semibold text-red-700 hover:bg-red-50"><Trash2 className="size-4" />Remove</button>
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-sm font-semibold text-red-700 hover:bg-red-50"><Trash2 className="size-4" />{fixedRows ? 'Discard' : 'Remove'}</button>
             )}
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -194,7 +199,7 @@ function FormsetFields({ fs, state, title, itemLabel = 'entry' }) {
           </div>
         </div>
       )))}
-      {live < (fs.max || 1000) && (
+      {!fixedRows && live < (fs.max || 1000) && (
         <button type="button" onClick={add} className="flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-stone-300 py-3.5 text-sm font-semibold text-stone-600 transition hover:border-brand-400 hover:text-brand-700">
           <Plus className="size-4" />Add {itemLabel}
         </button>
@@ -219,7 +224,7 @@ function appendFormset(fd, fs, rows) {
 }
 
 function Part({ part, state }) {
-  if (part.formset) return <FormsetFields fs={part.formset} state={state} title={part.title} itemLabel={part.itemLabel} />
+  if (part.formset) return <FormsetFields fs={part.formset} state={state} title={part.title} itemLabel={part.itemLabel} rowHeaders={part.rowHeaders} fixedRows={part.fixedRows} />
   return (
     <div className="space-y-4">
       {part.title && <h3 className="font-bold">{part.title}</h3>}
@@ -236,7 +241,7 @@ function PartState({ part, children }) {
 }
 
 /* A whole form: one or more parts (plain forms or formsets), posted together. */
-export default function DjangoForm({ action, parts, submit = 'Save', secondary, extra = {}, method = 'inertia', danger, confirm, className, onSuccess }) {
+export default function DjangoForm({ action, parts, submit = 'Save', secondary, extra = {}, method = 'inertia', danger, confirm, className, onSuccess, alternate }) {
   const [busy, setBusy] = useState(false)
   const states = []
   const send = (e) => {
@@ -244,6 +249,9 @@ export default function DjangoForm({ action, parts, submit = 'Save', secondary, 
     if (confirm && !window.confirm(confirm)) return
     const fd = new FormData()
     Object.entries(extra).forEach(([k, v]) => fd.append(k, v))
+    // A second submit button (e.g. "Save and add another") says which one was pressed.
+    const pressed = e.nativeEvent?.submitter
+    if (pressed?.name) fd.append(pressed.name, pressed.value || '1')
     parts.forEach((part, i) => {
       const state = states[i]
       if (part.formset) appendFormset(fd, part.formset, state[0])
@@ -263,6 +271,7 @@ export default function DjangoForm({ action, parts, submit = 'Save', secondary, 
       ))}
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" disabled={busy} className={danger ? 'bg-red-600 shadow-none hover:bg-red-700' : ''}>{busy ? 'Please wait…' : submit}</Button>
+        {alternate && <Button type="submit" name={alternate.name} value="1" variant="secondary" disabled={busy}>{alternate.label}</Button>}
         {secondary}
       </div>
     </form>
