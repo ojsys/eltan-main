@@ -87,8 +87,8 @@ class ImpersonationFlowTests(TestCase):
         self.client.force_login(self.staff)
         response = self.client.get(self.start_url())
 
-        self.assertContains(response, 'Sign in as this member')
-        self.assertContains(response, 'member@example.com')
+        self.assertEqual(response.inertia['component'], 'Staff/Impersonate')
+        self.assertEqual(response.inertia['props']['target']['email'], 'member@example.com')
         # A GET must not switch anyone.
         self.assertEqual(ImpersonationLog.objects.count(), 0)
         self.assertNotIn(SESSION_KEY, self.client.session)
@@ -324,3 +324,35 @@ class ImpersonationAdminGuardTests(TestCase):
         self.assertContains(response, reverse('impersonate_user', args=[self.member.pk]))
         # A superuser is never a target, not even for another superuser.
         self.assertNotContains(response, reverse('impersonate_user', args=[self.superuser.pk]))
+
+
+class MemberSearchTests(TestCase):
+    """The public "verify a member" page must not hand out email addresses."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from account.models import CustomUser
+        cls.ada = CustomUser.objects.create_user(email='ada.obi@example.com', password='x', first_name='Ada', last_name='Obi', gender='Female')
+        cls.ada.is_subscribed = True
+        cls.ada.save()
+
+    def search(self, query):
+        return self.client.get(reverse('member_search'), {'query': query}).inertia['props']
+
+    def test_a_name_finds_the_member_without_their_email(self):
+        props = self.search('Ada Obi')
+        self.assertEqual(props['results'], [{'name': 'Ada Obi', 'eltanNumber': self.ada.eltan_number or '', 'active': True}])
+        self.assertNotIn('ada.obi@example.com', str(props))
+
+    def test_an_email_must_be_given_in_full(self):
+        self.assertEqual(self.search('@example.com')['results'], [])
+        self.assertEqual(len(self.search('ADA.OBI@example.com')['results']), 1)
+
+    def test_very_short_name_searches_are_refused(self):
+        props = self.search('Ad')
+        self.assertTrue(props['tooShort'])
+        self.assertEqual(props['results'], [])
+
+    def test_the_eltan_number_finds_the_member(self):
+        if self.ada.eltan_number:
+            self.assertEqual(len(self.search(f'#00{self.ada.eltan_number}')['results']), 1)

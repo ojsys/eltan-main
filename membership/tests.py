@@ -6,6 +6,7 @@ from django.contrib.auth import get_user_model
 from django.core import mail
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from .models import (
     ConferenceCertificate,
@@ -615,3 +616,34 @@ class CommunityPagesTests(TestCase):
         self.client.force_login(self.staff)
         response = self.client.post(reverse('send_conference_tickets'), {'next': 'https://evil.example/'})
         self.assertRedirects(response, reverse('conference_verification'), fetch_redirect_response=False)
+
+
+class LeftoverPagesTests(TestCase):
+    def test_old_addresses_go_to_their_replacements(self):
+        self.assertRedirects(self.client.get(reverse('home_classic')), reverse('home'), status_code=301, fetch_redirect_response=False)
+        User = get_user_model()
+        user = User.objects.create_user(email='c@example.com', password='x', first_name='C', last_name='D', gender='Male')
+        self.client.force_login(user)
+        self.assertRedirects(self.client.get(reverse('my_cpds')), reverse('portfolio:overview'), fetch_redirect_response=False)
+
+    def test_a_membership_certificate_check(self):
+        page = self.client.get(reverse('verify_certificate', args=[999999]))
+        self.assertEqual(page.inertia['props']['result']['state'], 'missing')
+        self.assertEqual(self.client.get(reverse('verifiedcert')).inertia['props']['result']['state'], 'legacy')
+
+
+class PaymentResultTests(TestCase):
+    def test_a_refreshed_success_page_shows_the_ticket(self):
+        conference = EltanConference.objects.create(
+            title='C', theme='T', description='d', start_date=date(2099, 1, 1), end_date=date(2099, 1, 2), venue='V',
+            registration_start=date(2000, 1, 1), registration_end=date(2098, 12, 1),
+            member_fee=Decimal('1'), member_early_bird_fee=Decimal('1'), non_member_fee=Decimal('1'), non_member_early_bird_fee=Decimal('1'))
+        registration = EltanConferenceRegistration.objects.create(
+            conference=conference, email='a@example.com', first_name='A', last_name='B', amount_paid=Decimal('1'),
+            payment_status='completed', payment_reference='ref-1', ticket_id='ELTAN-2099-AAA111')
+        EltanConferenceRegistration.objects.filter(pk=registration.pk).update(receipt_sent_at=timezone.now())
+        page = self.client.get(reverse('payment_success') + '?reference=ref-1')
+        self.assertEqual(page.inertia['component'], 'Conferences/PaymentResult')
+        self.assertEqual(page.inertia['props']['registration']['ticket'], 'ELTAN-2099-AAA111')
+        self.assertTrue(page.inertia['props']['registration']['paid'])
+        self.assertIsNone(page.inertia['props']['registration']['detailUrl'])

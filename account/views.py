@@ -164,16 +164,40 @@ def logout_view(request):
 
 
 def member_search(request):
-    query = request.GET.get('query')
-    results = []
+    """Public: is this person an ELTAN member?
+
+    Answers by ELTAN number, a full email address, or a name, and shows only the
+    name, the ELTAN number and whether the membership is current. Email addresses
+    are never shown, so the page cannot be used to collect them.
+    """
+    from frontend.inertia import render_page
+
+    query = (request.GET.get('query') or '').strip()
+    results, too_short = [], False
     if query:
-        results = CustomUser.objects.filter(
-            Q(eltan_number__icontains=query) |
-            Q(email__icontains=query) |
-            Q(first_name__icontains=query) |
-            Q(last_name__icontains=query)
-        )
-    return render(request, 'account/member_search.html', {'results': results, 'query': query})
+        users = CustomUser.objects.filter(is_active=True)
+        digits = query.lstrip('#0') if query.lstrip('#').isdigit() else ''
+        if '@' in query:
+            users = users.filter(email__iexact=query)
+        elif digits:
+            users = users.filter(eltan_number=digits)
+        elif len(query) < 3:
+            users, too_short = users.none(), True
+        else:
+            words = query.split()
+            condition = Q()
+            for word in words:
+                condition &= Q(first_name__icontains=word) | Q(last_name__icontains=word)
+            users = users.filter(condition)
+        results = [{
+            'name': f'{u.first_name} {u.last_name}'.strip() or 'ELTAN member',
+            'eltanNumber': u.eltan_number or '',
+            'active': bool(u.is_subscribed),
+        } for u in users.order_by('last_name', 'first_name')[:20]]
+    return render_page(request, 'Member/Search', {
+        'query': query, 'results': results, 'tooShort': too_short,
+        'joinUrl': reverse('register'),
+    }, title='Verify a member', noindex=bool(query))
 
 
 
@@ -211,7 +235,17 @@ def impersonate_user(request, user_id):
         return redirect('admin:account_customuser_changelist')
 
     if request.method != 'POST':
-        return render(request, 'account/impersonate_confirm.html', {'target': target})
+        from frontend.inertia import render_page
+        # Submitted as a native form (a full page load) so the banner the
+        # middleware paints into HTML pages is on screen from the first page.
+        return render_page(request, 'Staff/Impersonate', {
+            'target': {
+                'name': f'{target.first_name} {target.last_name}'.strip(), 'email': target.email,
+                'eltanNumber': target.eltan_number or '', 'joined': target.date_joined, 'lastLogin': target.last_login,
+            },
+            'action': reverse('impersonate_user', args=[target.pk]),
+            'cancelUrl': reverse('admin:account_customuser_change', args=[target.pk]),
+        }, title=f'Sign in as {target.email}', noindex=True)
 
     try:
         impersonation.start(request, target)
