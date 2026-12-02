@@ -411,18 +411,18 @@ class DashboardCertificateTests(TestCase):
         self.conference.save()
         self.client.force_login(self.member)
 
-        response = self.client.get(reverse('dash'))
-        self.assertContains(response, reverse('conference_certificate', args=[self.registration.pk]))
-        self.assertContains(response, 'is ready')
+        certificates = self.client.get(reverse('dash')).inertia['props']['conferenceCertificates']
+        self.assertEqual([c['url'] for c in certificates['ready']],
+                         [reverse('conference_certificate', args=[self.registration.pk])])
 
     def test_an_unreleased_certificate_is_explained_not_hidden(self):
         self.client.force_login(self.member)
-        response = self.client.get(reverse('dash'))
+        certificates = self.client.get(reverse('dash')).inertia['props']['conferenceCertificates']
 
-        self.assertContains(response, 'not ready yet')
-        self.assertContains(response, 'not yet released')
-        self.assertNotContains(
-            response, reverse('conference_certificate', args=[self.registration.pk]))
+        self.assertEqual([c['title'] for c in certificates['pending']], [self.conference.title])
+        self.assertEqual(certificates['ready'], [])
+        self.assertNotIn(reverse('conference_certificate', args=[self.registration.pk]),
+                         str(self.client.get(reverse('dash')).inertia))
 
     def test_nothing_is_shown_when_the_member_never_attended(self):
         stranger = User.objects.create_user(
@@ -430,21 +430,17 @@ class DashboardCertificateTests(TestCase):
             first_name='Chidi', last_name='Nwosu')
         self.client.force_login(stranger)
 
-        response = self.client.get(reverse('dash'))
-        # Neither the "ready" nor the "not ready yet" notice should appear at all
-        # (the markup carries a static HTML comment naming the section, so assert
-        # on the visible copy rather than the phrase itself).
-        self.assertNotContains(response, 'is not ready yet')
-        self.assertNotContains(response, 'not yet released')
-        self.assertNotContains(response, '/certificate/')
+        certificates = self.client.get(reverse('dash')).inertia['props']['conferenceCertificates']
+        # Neither the "ready" nor the "not ready yet" notice has anything to show.
+        self.assertEqual(certificates, {'ready': [], 'pending': []})
 
     def test_an_unpaid_registration_is_not_promised_a_certificate(self):
         self.registration.payment_status = 'pending'
         self.registration.save()
         self.client.force_login(self.member)
 
-        response = self.client.get(reverse('dash'))
-        self.assertNotContains(response, 'not ready yet')
+        certificates = self.client.get(reverse('dash')).inertia['props']['conferenceCertificates']
+        self.assertEqual(certificates, {'ready': [], 'pending': []})
 
 
 class RegistrationDetailPageTests(TestCase):

@@ -262,4 +262,4 @@ class PremiumTests(PortfolioTestCase):
 class DashboardLinkTests(PortfolioTestCase):
     def test_the_dashboard_links_to_the_portfolio(self):
         page = self.client.get(reverse('dash'))
-        self.assertContains(page, reverse('portfolio:overview'))
+        self.assertEqual(page.inertia['props']['links']['portfolio'], reverse('portfolio:overview'))

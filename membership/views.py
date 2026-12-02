@@ -398,25 +398,94 @@ def dash(request):
         certificate_registrations = []
         pending_certificate_registrations = []
 
-    context = {
-        'active_subscription': active_subscription,
-        'membership_progress': membership_progress,
-        'certificate_registrations': certificate_registrations,
-        'pending_certificate_registrations': pending_certificate_registrations,
-        'stats': stats,
-        'upcoming_events': upcoming_events,
-        'latest_news': latest_news,
-        'user_sigs': user_sigs,
-        'my_event_registrations': my_event_registrations,
-        'event_activities_due': event_activities_due,
-        'event_badges': event_badges,
-        'current_date': today,
-        # most-recent subscription regardless of payment, so we can show cert-pending notice
-        'latest_subscription': subscription,
-    }
+    from frontend.inertia import render_page
 
-    # Use the modern dashboard theme
-    return render(request, 'dashboard/modern_dashboard.html', context)
+    def membership_props(sub, progress=0):
+        return {
+            'type': sub.membership_type,
+            'year': sub.eltan_year,
+            'start': sub.start_date,
+            'end': sub.end_date,
+            'chapter': sub.state_chapter or '',
+            'daysLeft': getattr(sub, 'days_remaining', None),
+            'progress': progress,
+            'verification': sub.certificate_status,
+            'paymentStatus': sub.payment_status,
+            'canDownloadCertificate': bool(sub.can_download_certificate),
+        }
+
+    props = {
+        'member': {
+            'firstName': user.first_name,
+            'name': user.get_full_name() or user.email,
+            'eltanNumber': user.eltan_number or '',
+            'photo': _profile_photo(user),
+        },
+        'today': today,
+        'membership': membership_props(active_subscription, membership_progress) if active_subscription else None,
+        'latest': membership_props(subscription) if subscription else None,
+        'stats': {**stats, 'sigs': len(user_sigs)},
+        'conferenceCertificates': {
+            'ready': [{'title': r.conference.title, 'year': r.conference.start_date.year,
+                       'url': reverse('conference_certificate', args=[r.pk])} for r in certificate_registrations],
+            'pending': [{'title': r.conference.title, 'year': r.conference.start_date.year}
+                        for r in pending_certificate_registrations],
+        },
+        'activitiesDue': [{'title': r.event.event_title, 'url': r.get_absolute_url()} for r in event_activities_due],
+        'badges': [{
+            'title': c.event_title,
+            'certificateTitle': c.certificate_title,
+            'cpdHours': float(c.cpd_hours) if c.cpd_hours else None,
+            'year': c.issued_at.year,
+            'downloadUrl': reverse('events:download_certificate', args=[c.registration.token]),
+            'linkedinUrl': c.linkedin_url,
+            'verifyUrl': c.get_verify_url(),
+        } for c in event_badges],
+        'registrations': [{
+            'title': r.event.event_title,
+            'date': r.event.event_date,
+            'url': r.get_absolute_url(),
+            'ticket': r.ticket_id or '',
+            'activity': 'done' if r.has_completed_activity else ('open' if r in event_activities_due else ''),
+        } for r in my_event_registrations if not getattr(r, 'certificate', None)],
+        'upcoming': [{'title': e.event_title, 'date': e.event_date, 'url': reverse('events:detail', args=[e.pk])}
+                     for e in upcoming_events],
+        'news': [{'headline': n.headline, 'date': n.date_added, 'url': reverse('news_detail', args=[n.pk])}
+                 for n in latest_news],
+        'sigs': [{'title': sig.title, 'members': sig.member_count, 'url': reverse('sig_detail', args=[sig.pk])}
+                 for sig in user_sigs],
+        'links': {
+            'subscribe': reverse('subscribe'),
+            'certificates': reverse('list_certificates'),
+            'conferences': reverse('my_conferences'),
+            'eprofile': reverse('profiles:me'),
+            'portfolio': reverse('portfolio:overview'),
+            'resources': reverse('resource'),
+            'profileUpdate': reverse('profile_update'),
+            'sigs': reverse('sigs'),
+            'events': reverse('events'),
+            'news': reverse('news'),
+            'whatsapp': 'https://chat.whatsapp.com/FjROkOB9wf59UGYKPkPVIB?mode=r_t',
+            'constitution': static('resources/Constitution.pdf'),
+        },
+    }
+    return render_page(request, 'Member/Dashboard', props, title='Dashboard')
+
+
+def _profile_photo(user):
+    """The member's eProfile photo, or their membership profile picture, or None."""
+    try:
+        profile = user.profile
+        if profile.photo:
+            return profile.photo.url
+    except Exception:
+        pass
+    try:
+        if user.memberprofile.profile_pic:
+            return user.memberprofile.profile_pic.url
+    except Exception:
+        pass
+    return None
 
 
 
