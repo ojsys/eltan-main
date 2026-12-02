@@ -109,6 +109,13 @@ def _conflicted_ids(user):
     return Submission.objects.filter(mine).values('pk')
 
 
+def _editor_page(request, component, props, title):
+    """An editorial office page (React: Journal/Editor/*). Always noindex."""
+    from .views import _page
+
+    return _page(request, component, props, title=title, noindex=True)
+
+
 @editor_required
 def dashboard(request):
     """The editorial queue, ordered by what is actually waiting on someone."""
@@ -144,17 +151,18 @@ def dashboard(request):
         ).count(),
     }
 
-    return render(request, 'journal/editor/dashboard.html', journal_context(
-        nav='editor',
-        submissions=queryset.annotate(
-            review_count=Count('review_assignments', filter=Q(
-                review_assignments__status=ReviewAssignment.SUBMITTED
-            )),
-        )[:100],
-        counts=counts,
-        status_filter=status_filter,
-        status_choices=Submission.STATUS_CHOICES,
-    ))
+    from . import editor_props as EP
+
+    rows = queryset.annotate(
+        review_count=Count('review_assignments', filter=Q(review_assignments__status=ReviewAssignment.SUBMITTED)),
+    )[:100]
+    return _editor_page(request, 'Journal/Editor/Dashboard', {
+        'submissions': [{**EP.manuscript(r), 'authors': r.author_list, 'reviews': r.review_count,
+                         'editor': EP._person(r.handling_editor)} for r in rows],
+        'counts': counts,
+        'filter': status_filter,
+        'statuses': [{'value': v, 'label': str(l)} for v, l in Submission.STATUS_CHOICES],
+    }, 'Editorial office')
 
 
 @editor_required
@@ -166,10 +174,15 @@ def submission(request, pk):
         .prefetch_related('authors', 'files', 'review_assignments', 'decisions'),
     )
 
-    return render(
-        request, 'journal/editor/submission.html',
-        _submission_context(submission_row, user=request.user),
-    )
+    return _workspace(request, submission_row)
+
+
+def _workspace(request, submission_row, decision_form=None):
+    from . import editor_props as EP
+
+    form = decision_form or DecisionForm(submission=submission_row)
+    return _editor_page(request, 'Journal/Editor/Submission', EP.workspace(request, submission_row, form),
+                        f'{submission_row.manuscript_id} — editorial')
 
 
 def _submission_context(submission_row, decision_form=None, user=None):
@@ -302,12 +315,22 @@ def screen(request, pk):
                          'Returned to the author with your notes.')
         return redirect('journal:editor_submission', pk=pk)
 
-    return render(request, 'journal/editor/screen.html', journal_context(
-        submission=submission_row,
-        form=form,
-        files=submission_row.files_for_round(),
-        previous=submission_row.screening_reports.all(),
-    ))
+    from . import editor_props as EP
+
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        submission_row, heading='Administrative screening', submit='Record the screening',
+        action=reverse('journal:screen', args=[pk]),
+        intro=['This is the technical check, not a judgement on the work.',
+               'The anonymity check matters most: open the manuscript and confirm it does not identify its authors — '
+               'it is the only thing standing between an author’s name and the reviewer judging them.'],
+        parts=[{'form': form, 'columns': 1}],
+        side=[{'title': 'Files to check', 'links': [{'label': f.get_kind_display(), 'url': reverse('journal:submission_file', args=[f.pk])}
+                                                    for f in submission_row.files_for_round()],
+               'empty': 'No files were uploaded — this alone is grounds to return the manuscript.'},
+              {'title': 'Earlier screenings', 'items': [
+                  f"{'Passed' if r.passed else 'Returned'} · round {r.round} · {r.screened_at:%d %b %Y}"
+                  for r in submission_row.screening_reports.all()]}],
+    ), f'Screening — {submission_row.manuscript_id}')
 
 
 @editor_required
@@ -335,9 +358,15 @@ def upload_copyedit(request, pk):
         messages.success(request, 'Copyedited manuscript saved. You can now send a proof to the author.')
         return redirect('journal:editor_submission', pk=pk)
 
-    return render(request, 'journal/editor/copyedit.html', journal_context(
-        submission=submission_row, form=form,
-    ))
+    from . import editor_props as EP
+
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        submission_row, heading='Upload the copyedited manuscript', submit='Save',
+        action=reverse('journal:upload_copyedit', args=[pk]),
+        intro=['Kept on file as the production record. The author sees the typeset proof, which you send from the '
+               'manuscript page once the file is ready.'],
+        parts=[{'form': form, 'columns': 1}],
+    ), f'Copyediting — {submission_row.manuscript_id}')
 
 
 @editor_required
@@ -369,9 +398,18 @@ def send_proof(request, pk):
                      'The proof has been saved and sent to the author for approval.')
         return redirect('journal:editor_submission', pk=pk)
 
-    return render(request, 'journal/editor/proof.html', journal_context(
-        submission=submission_row, form=form, proofs=submission_row.proofs.all(),
-    ))
+    from . import editor_props as EP
+
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        submission_row, heading='Send a proof to the author', submit='Send the proof',
+        action=reverse('journal:send_proof', args=[pk]),
+        intro=['The author is emailed a link to download the proof and either approve it or list corrections.',
+               'Sending a new proof supersedes any earlier one still awaiting a response.'],
+        parts=[{'form': form, 'columns': 1}],
+        side=[{'title': 'Proof history', 'items': [
+            f'Version {p.version} — {p.get_status_display()}, sent {p.sent_at:%d %b %Y}' + (f': {p.corrections}' if p.corrections else '')
+            for p in submission_row.proofs.all()]}],
+    ), f'Send a proof — {submission_row.manuscript_id}')
 
 
 @chief_required
@@ -456,9 +494,15 @@ def invite_reviewer(request, pk):
             )
         return redirect('journal:editor_submission', pk=pk)
 
-    return render(request, 'journal/editor/invite_reviewer.html', journal_context(
-        submission=submission_row, form=form,
-    ))
+    from . import editor_props as EP
+
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        submission_row, heading='Invite a reviewer', submit='Send the invitation',
+        action=reverse('journal:invite_reviewer', args=[pk]),
+        intro=['The reviewer gets an email with a private link. They do not need an account, and they will only ever '
+               'see the anonymised manuscript — never the title page or the author list.'],
+        parts=[{'form': form}],
+    ), f'Invite a reviewer — {submission_row.manuscript_id}')
 
 
 def _find_user(email):
@@ -566,10 +610,7 @@ def record_decision(request, pk):
         return redirect('journal:editor_submission', pk=pk)
 
     messages.error(request, 'Please correct the decision form.')
-    return render(
-        request, 'journal/editor/submission.html',
-        _submission_context(submission_row, decision_form=form, user=request.user),
-    )
+    return _workspace(request, submission_row, decision_form=form)
 
 
 @editor_required
@@ -694,9 +735,16 @@ def publish(request, pk):
             messages.success(request, 'Saved. The article is not public until you tick "Publish now".')
         return redirect('journal:editor_submission', pk=pk)
 
-    return render(request, 'journal/editor/publish.html', journal_context(
-        submission=submission_row, form=form, formset=formset, article=article,
-    ))
+    from . import editor_props as EP
+
+    return _editor_page(request, 'Journal/Editor/FormPage', EP.form_page(
+        submission_row, heading='Edit the published article' if was_published else 'Publish this article', submit='Save',
+        action=reverse('journal:publish', args=[pk]),
+        intro=['The metadata is pre-filled from the manuscript. Upload the typeset PDF, set the pages and the issue, '
+               'then tick "Publish now" when it should become public — the author is emailed as soon as it does.'],
+        parts=[{'form': form, 'title': 'Article'},
+               {'formset': formset, 'title': 'Authors as they should be credited', 'itemLabel': 'Author'}],
+    ), f'Publish — {submission_row.manuscript_id}')
 
 
 # ------------------------------------------------------------------ issues

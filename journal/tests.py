@@ -4136,7 +4136,7 @@ class ReviewConfidentialityTests(JournalTestCase):
         self.assertEqual(self.client.post(reverse('journal:remind_reviewer', args=[report.pk])).status_code, 403)
 
         queue = self.client.get(reverse('journal:editor_dashboard'), {'status': 'all'})
-        self.assertNotIn(submission, list(queue.context['submissions']))
+        self.assertNotIn(submission.pk, [row['id'] for row in queue.inertia['props']['submissions']])
         portal = self.client.get(reverse('journal:editor_portal'))
         self.assertNotContains(portal, submission.manuscript_id)
 
@@ -4298,7 +4298,7 @@ class EmailDeliveryTests(JournalTestCase):
         self.assertContains(page, 'the email to the author failed (SMTP connection refused)')
         failure = submission.undelivered_emails.get()
         self.assertEqual(failure.kind, UndeliveredEmail.DECISION)
-        self.assertContains(page, 'Emails the author did not receive')
+        self.assertEqual([f['kind'] for f in page.inertia['props']['undelivered']], [failure.get_kind_display()])
         self.assertTrue(submission.events.filter(is_public=False, event__contains='not delivered').exists())
 
     def test_resend_delivers_it_and_clears_the_warning(self):
