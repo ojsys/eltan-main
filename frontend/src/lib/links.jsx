@@ -23,6 +23,7 @@ const REACT_PAGES = [
   /^\/members\/(directory\/|connections\/|notifications\/|posts\/\d+\/)?$/,
   /^\/members\/[\w-]+\/$/,
   /^\/members\/(me\/privacy\/|me\/edit\/|report\/\w+\/\d+\/)$/,
+  /^\/events\/(\d+\/(check-in\/)?|r\/[^/]+\/|certificates\/verify\/([^/]+\/)?)$/,
 ]
 
 export function isReactPage(href) {
