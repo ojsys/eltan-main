@@ -221,7 +221,7 @@ class SubmissionFlowTests(JournalTestCase):
 
         response = self.client.get(reverse('journal:submit'))
 
-        self.assertContains(response, 'Submissions are closed')
+        self.assertEqual(response.inertia['component'], 'Journal/Closed')
 
     def test_submitting_requires_login(self):
         response = self.client.get(reverse('journal:submit'))
@@ -426,7 +426,7 @@ class ReviewFlowTests(JournalTestCase):
 
         response = self.client.get(reverse('journal:review', args=[assignment.token]))
 
-        self.assertContains(response, 'This review is closed')
+        self.assertEqual(response.inertia['props']['state'], 'closed')
 
     def test_an_unknown_token_is_a_404(self):
         self.assertEqual(

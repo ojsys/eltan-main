@@ -23,7 +23,7 @@ const REACT_PAGES = [
   /^\/members\/(directory\/|connections\/|notifications\/|posts\/\d+\/)?$/,
   /^\/members\/[\w-]+\/$/,
   /^\/members\/(me\/privacy\/|me\/edit\/|report\/\w+\/\d+\/)$/,
-  /^\/jeltan\/(about\/|editorial-board\/|author-guidelines\/|policies\/|issues\/([\w-]+\/)?|articles\/[\w-]+\/|search\/)?$/,
+  /^\/jeltan\/(about\/|editorial-board\/|author-guidelines\/|policies\/|issues\/([\w-]+\/)?|articles\/[\w-]+\/|search\/|submit\/|my-submissions\/|submissions\/\d+\/(revise\/|resubmit\/|proof\/)?|review\/[^/]+\/)?$/,
   /^\/events\/(\d+\/(check-in\/)?|r\/[^/]+\/|certificates\/verify\/([^/]+\/)?)$/,
 ]
 

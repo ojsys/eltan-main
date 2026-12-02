@@ -8,6 +8,7 @@ stops working the moment the assignment is completed or cancelled.
 
 from django.contrib import messages
 from django.http import Http404
+from django.urls import reverse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 
@@ -24,6 +25,28 @@ def _get_assignment(token):
     return assignment
 
 
+def _review_page(request, assignment, state, **extra):
+    """The reviewer's page (React: Journal/Review): one link for the whole journey."""
+    from .views import _page
+
+    submission = assignment.submission
+    journal = JournalSettings.load()
+    props = {
+        'state': state,
+        'reviewer': assignment.reviewer_name,
+        'contact': journal.contact_email,
+        # Anonymised for double-blind review: never the authors.
+        'manuscript': {'id': submission.manuscript_id, 'title': submission.title, 'abstract': submission.abstract,
+                       'keywords': submission.keywords, 'section': submission.section.name if submission.section_id else ''},
+        'dueDate': assignment.due_date,
+        'overdue': bool(assignment.due_date and assignment.due_date < timezone.localdate() and state == 'form'),
+        'respondUrl': reverse('journal:review_respond', args=[assignment.token]),
+        'formUrl': reverse('journal:review', args=[assignment.token]),
+        **extra,
+    }
+    return _page(request, 'Journal/Review', props, title='Peer review', noindex=True)
+
+
 def review(request, token):
     """One page for the whole reviewer journey: invitation, then the report.
 
@@ -35,32 +58,20 @@ def review(request, token):
     submission = assignment.submission
 
     if assignment.status == ReviewAssignment.CANCELLED:
-        return render(request, 'journal/review_closed.html', journal_context(
-            assignment=assignment,
-            reason='This review request has been withdrawn by the editor.',
-        ))
+        return _review_page(request, assignment, 'closed', reason='This review request has been withdrawn by the editor.')
 
     if not submission.is_open and assignment.status != ReviewAssignment.SUBMITTED:
-        return render(request, 'journal/review_closed.html', journal_context(
-            assignment=assignment,
-            reason='This manuscript is no longer under consideration.',
-        ))
+        return _review_page(request, assignment, 'closed', reason='This manuscript is no longer under consideration.')
 
     if assignment.status == ReviewAssignment.SUBMITTED:
-        return render(request, 'journal/review_done.html', journal_context(
-            assignment=assignment, submission=submission,
-        ))
+        return _review_page(request, assignment, 'done', recommendation=assignment.get_recommendation_display(),
+                            completedAt=assignment.completed_at)
 
     if assignment.status == ReviewAssignment.DECLINED:
-        return render(request, 'journal/review_closed.html', journal_context(
-            assignment=assignment,
-            reason='You declined this invitation. Thank you for letting us know.',
-        ))
+        return _review_page(request, assignment, 'closed', reason='You declined this invitation. Thank you for letting us know.')
 
     if assignment.status == ReviewAssignment.INVITED:
-        return render(request, 'journal/review_invitation.html', journal_context(
-            assignment=assignment, submission=submission,
-        ))
+        return _review_page(request, assignment, 'invited')
 
     # Accepted — show the manuscript and the review form.
     # Remembering the token lets the file download check recognise the reviewer
@@ -94,17 +105,14 @@ def review(request, token):
         emails.send_review_thanks(assignment, request)
         emails.send_editors_review_submitted(assignment, request)
 
-        return render(request, 'journal/review_done.html', journal_context(
-            assignment=assignment, submission=submission, just_submitted=True,
-        ))
+        return _review_page(request, assignment, 'done', recommendation=assignment.get_recommendation_display(),
+                            completedAt=assignment.completed_at, justSubmitted=True)
 
-    return render(request, 'journal/review_form.html', journal_context(
-        assignment=assignment,
-        submission=submission,
-        form=form,
-        files=submission.reviewer_files,
-        journal_settings=JournalSettings.load(),
-    ))
+    from frontend.forms import form_schema
+
+    return _review_page(request, assignment, 'form', form=form_schema(form), files=[
+        {'label': f.get_kind_display(), 'round': f.round,
+         'url': reverse('journal:review_file', args=[assignment.token, f.pk])} for f in submission.reviewer_files])
 
 
 def review_respond(request, token):

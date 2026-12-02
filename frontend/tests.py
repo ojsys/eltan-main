@@ -260,3 +260,45 @@ class SubscribeFlowTests(TestCase):
     def test_outcome_pages(self, _receipt):
         self.assertEqual(self.client.get(reverse('subscribe_success')).inertia['props']['outcome'], 'paid')
         self.assertEqual(self.client.get(reverse('subscription_pending')).inertia['props']['outcome'], 'pending')
+
+
+class FormSchemaTests(TestCase):
+    """frontend.forms describes Django forms for the React <DjangoForm>."""
+
+    def test_field_kinds_values_and_errors(self):
+        from django import forms
+
+        from .forms import form_schema
+
+        class Sample(forms.Form):
+            name = forms.CharField(help_text='Your name')
+            age = forms.IntegerField(required=False)
+            when = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
+            kind = forms.ChoiceField(choices=[('a', 'A'), ('b', 'B')], widget=forms.RadioSelect)
+            score = forms.IntegerField(widget=forms.RadioSelect(choices=[(1, '1'), (2, '2')]))
+            agree = forms.BooleanField(required=False)
+            notes = forms.CharField(widget=forms.Textarea(attrs={'rows': 3}), required=False)
+            upload = forms.FileField(required=False)
+
+        form = Sample(data={'name': '', 'kind': 'b', 'agree': 'on'})
+        form.is_valid()
+        fields = {f['name']: f for f in form_schema(form)['fields']}
+        self.assertEqual(fields['name']['error'], 'This field is required.')
+        self.assertEqual(fields['age']['kind'], 'number')
+        self.assertEqual(fields['when']['kind'], 'date')
+        self.assertEqual((fields['kind']['kind'], fields['kind']['value']), ('radio', 'b'))
+        self.assertEqual([c['value'] for c in fields['score']['choices']], ['1', '2'])
+        self.assertIs(fields['agree']['value'], True)
+        self.assertEqual(fields['notes']['attrs'], {'rows': 3})
+        self.assertEqual(fields['upload']['kind'], 'file')
+
+    def test_formset_schema_has_management_data_and_a_blank_row(self):
+        from journal.forms import SubmissionAuthorFormSet
+
+        from .forms import formset_schema
+
+        schema = formset_schema(SubmissionAuthorFormSet(prefix='authors'))
+        self.assertEqual(schema['prefix'], 'authors')
+        self.assertIn('authors-TOTAL_FORMS', schema['management'])
+        self.assertTrue(schema['rows'])
+        self.assertTrue(any('__prefix__' in f['name'] for f in schema['empty']['fields']))
