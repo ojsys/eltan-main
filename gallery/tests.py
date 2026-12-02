@@ -156,23 +156,22 @@ class PublicPagesTests(GalleryTestCase):
 
     def test_the_gallery_lists_published_albums_with_photos(self):
         response = self.client.get(reverse('gallery:index'))
-        self.assertEqual([a.title for a in response.context['albums']], ['Annual Conference 2026'])
+        self.assertEqual([a['title'] for a in response.inertia['props']['albums']], ['Annual Conference 2026'])
 
     def test_filter_by_type_and_year(self):
         index = reverse('gallery:index')
-        self.assertEqual(len(self.client.get(index, {'type': 'conference'}).context['albums']), 1)
-        self.assertEqual(len(self.client.get(index, {'type': 'webinar'}).context['albums']), 0)
-        self.assertEqual(len(self.client.get(index, {'year': '2026'}).context['albums']), 1)
-        self.assertEqual(len(self.client.get(index, {'year': '2024'}).context['albums']), 0)
+        self.assertEqual(len(self.client.get(index, {'type': 'conference'}).inertia['props']['albums']), 1)
+        self.assertEqual(len(self.client.get(index, {'type': 'webinar'}).inertia['props']['albums']), 0)
+        self.assertEqual(len(self.client.get(index, {'year': '2026'}).inertia['props']['albums']), 1)
+        self.assertEqual(len(self.client.get(index, {'year': '2024'}).inertia['props']['albums']), 0)
 
     def test_the_album_page_links_each_thumbnail_to_its_photo_for_the_viewer(self):
         page = self.client.get(self.album.get_absolute_url())
-        self.assertContains(page, f'href="{self.photo.image.url}"')
-        self.assertContains(page, 'data-gallery-item')
-        self.assertContains(page, 'alt="Keynote address"')
-        self.assertContains(page, 'id="ga-lightbox"')
-        self.assertContains(page, 'gallery/lightbox.js')
-        self.assertContains(page, '--ga-ratio:1.5000')
+        photo = page.inertia['props']['photos'][0]
+        self.assertEqual(photo['full'], self.photo.image.url)
+        self.assertEqual(photo['thumb'], self.photo.thumbnail.url)
+        self.assertEqual(photo['alt'], 'Keynote address')
+        self.assertEqual(photo['width'] / photo['height'], 1.5)
 
     def test_drafts_are_staff_only(self):
         self.assertEqual(self.client.get(self.draft.get_absolute_url()).status_code, 404)
@@ -192,8 +191,10 @@ class PublicPagesTests(GalleryTestCase):
         self.album.show_captions = True
         self.album.save()
         page = self.client.get(self.album.get_absolute_url())
-        self.assertContains(page, 'class="ga-grid"')
-        self.assertContains(page, '<span class="ga-cap" aria-hidden="true">Keynote address</span>', html=True)
+        album = page.inertia['props']['album']
+        self.assertEqual(album['layout'], Album.GRID)
+        self.assertTrue(album['showCaptions'])
+        self.assertEqual(page.inertia['props']['photos'][0]['caption'], 'Keynote address')
 
 
 class AdminTests(GalleryTestCase):
