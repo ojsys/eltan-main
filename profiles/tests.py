@@ -21,6 +21,7 @@ from .models import (
     MEMBERS,
     PRIVATE,
     PUBLIC,
+    Comment,
     Connection,
     DeletionRequest,
     NetworkSettings,
@@ -375,8 +376,10 @@ class UpdateTests(NetworkTestCase):
     def test_the_feed_shows_my_and_my_connections_updates(self):
         mine = services.post_update(self.ngozi_user, 'My idea')
         theirs = services.post_update(self.ade_user, 'Ade shares a resource', link='https://example.org/r')
-        services.post_update(self.stranger_user, 'Not connected')
-        self.assertEqual(list(services.feed_for(self.ngozi_user)), [theirs, mine])
+        stranger = services.post_update(self.stranger_user, 'Not connected')
+        self.assertEqual(list(services.feed_for(self.ngozi_user, services.FEED_NETWORK)), [theirs, mine])
+        # The default feed, like a professional network's, is everyone's.
+        self.assertEqual(list(services.feed_for(self.ngozi_user)), [stranger, theirs, mine])
 
     def test_posting_through_the_page_with_an_image(self):
         self.client.force_login(self.ngozi_user)
@@ -479,3 +482,134 @@ class PrivacyTests(NetworkTestCase):
                      'profiles:notifications'):
             response = self.client.get(reverse(name))
             self.assertEqual(response.status_code, 302, name)
+
+
+class EProfileEditorTests(NetworkTestCase):
+    """The redesigned editor (2026-12-02): same fields, new presentation."""
+
+    def test_every_privacy_setting_appears_in_a_group(self):
+        from .forms import VISIBILITY_FIELDS, ProfileForm
+
+        form = ProfileForm(instance=Profile.for_user(self.make_user('g@example.com')))
+        grouped = [field.name for _, _, fields in form.visibility_groups for field in fields]
+        self.assertCountEqual(grouped, [name for name, _ in VISIBILITY_FIELDS])
+
+    def test_the_editor_renders_its_controls(self):
+        user = self.make_user('e@example.com')
+        self.client.force_login(user)
+        page = self.client.get(reverse('profiles:edit'))
+        self.assertContains(page, 'profiles/edit.js')
+        self.assertContains(page, 'data-ep-template="experiences"')
+        self.assertContains(page, 'name="photo"')
+        self.assertContains(page, 'value="members" data-label="Members only"')
+
+    def test_a_bad_address_is_explained_in_plain_words(self):
+        user = self.make_user('a@example.com')
+        self.client.force_login(user)
+        data = {'username': 'Bad Name!', 'institution_visibility': 'public', 'state_visibility': 'public',
+                'bio_visibility': 'public', 'teaching_visibility': 'public', 'specializations_visibility': 'public',
+                'qualifications_visibility': 'public', 'experience_visibility': 'public',
+                'certificates_visibility': 'public', 'connections_visibility': 'members',
+                'updates_visibility': 'public', 'email_visibility': 'private', 'phone_visibility': 'private',
+                'qualifications-TOTAL_FORMS': '0', 'qualifications-INITIAL_FORMS': '0',
+                'experiences-TOTAL_FORMS': '0', 'experiences-INITIAL_FORMS': '0'}
+        page = self.client.post(reverse('profiles:edit'), data)
+        self.assertContains(page, 'Use 3–40 lowercase letters')
+        self.assertNotContains(page, "valid &quot;slug&quot;")
+
+    def test_the_navbar_calls_it_eprofiles(self):
+        page = self.client.get(reverse('profiles:directory'))
+        self.assertContains(page, '>eProfiles</a>')
+
+
+class FeedTests(NetworkTestCase):
+    """The professional feed (2026-12-02): who sees what, reactions, comments (PR-9)."""
+
+    def setUp(self):
+        super().setUp()
+        self.ngozi = self.make_user('n@example.com')
+        self.ade = self.make_user('a@example.com', 'Ade', 'Bello')
+        self.guest = self.make_user('g@example.com', 'Gina', 'Guest', member=False)
+        for user in (self.ngozi, self.ade):
+            self.published(user)
+        Profile.for_user(self.guest)
+        self.post = services.post_update(self.ade, 'A phonics resource for colleagues')
+
+    def test_eprofiles_opens_on_the_feed_for_members_and_the_directory_for_visitors(self):
+        self.assertTemplateUsed(self.client.get(reverse('profiles:home')), 'profiles/directory.html')
+        self.client.force_login(self.ngozi)
+        page = self.client.get(reverse('profiles:home'))
+        self.assertTemplateUsed(page, 'profiles/feed.html')
+        self.assertContains(page, 'A phonics resource for colleagues')
+        self.assertContains(page, 'Start a post')
+
+    def test_each_authors_updates_setting_is_respected(self):
+        Profile.objects.filter(user=self.ade).update(updates_visibility='members')
+        self.assertIn(self.post, services.feed_for(self.ngozi))
+        self.assertNotIn(self.post, services.feed_for(self.guest))          # not a current member
+        Profile.objects.filter(user=self.ade).update(updates_visibility='private')
+        self.assertNotIn(self.post, services.feed_for(self.ngozi))
+        self.assertIn(self.post, services.feed_for(self.ade))               # always your own
+
+    def test_reacting_sets_changes_and_removes_and_tells_the_author_once(self):
+        self.assertEqual(services.react(self.ngozi, self.post, 'like'), 'like')
+        self.assertEqual(services.react(self.ngozi, self.post, 'celebrate'), 'celebrate')
+        self.assertEqual(self.post.reactions.get().kind, 'celebrate')
+        self.assertIsNone(services.react(self.ngozi, self.post, 'celebrate'))
+        self.assertFalse(self.post.reactions.exists())
+        self.assertEqual(Notification.objects.filter(user=self.ade, kind=Notification.REACTION).count(), 1)
+
+    def test_reacting_through_the_page_answers_json(self):
+        self.client.force_login(self.ngozi)
+        body = self.client.post(reverse('profiles:react', args=[self.post.pk]), {'kind': 'insightful'},
+                                HTTP_ACCEPT='application/json').json()
+        self.assertEqual((body['mine'], body['label'], body['total']), ('insightful', 'Insightful', 1))
+
+    def test_unpublished_members_cannot_react_or_comment(self):
+        self.client.force_login(self.guest)
+        self.client.post(reverse('profiles:react', args=[self.post.pk]), {'kind': 'like'})
+        self.client.post(reverse('profiles:comment', args=[self.post.pk]), {'text': 'Hello'})
+        self.assertFalse(self.post.reactions.exists())
+        self.assertFalse(self.post.comments.exists())
+
+    def test_commenting_shows_on_the_post_and_notifies_the_author(self):
+        self.client.force_login(self.ngozi)
+        body = self.client.post(reverse('profiles:comment', args=[self.post.pk]), {'text': 'Thank you, very useful!'},
+                                HTTP_ACCEPT='application/json').json()
+        self.assertEqual(body['total'], 1)
+        self.assertIn('Thank you, very useful!', body['html'])
+        page = self.client.get(self.post.get_absolute_url())
+        self.assertContains(page, 'Thank you, very useful!')
+        self.assertTrue(Notification.objects.filter(user=self.ade, kind=Notification.COMMENT).exists())
+
+    def test_the_post_author_may_remove_a_comment_and_others_may_report_it(self):
+        comment = services.add_comment(self.ngozi, self.post, 'Off-topic remark')
+        services.report(self.ade, reason='spam', comment=comment)
+        self.assertEqual(comment.reports.count(), 1)
+        services.delete_comment(self.ade, comment)
+        self.assertFalse(Comment.objects.exists())
+
+    def test_strangers_cannot_delete_comments(self):
+        comment = services.add_comment(self.ade, self.post, 'Mine')
+        other = self.make_user('o@example.com', 'Ola', 'Other')
+        with self.assertRaises(services.NetworkError):
+            services.delete_comment(other, comment)
+
+    def test_a_public_post_has_a_shareable_page_and_a_private_one_does_not(self):
+        self.assertContains(self.client.get(self.post.get_absolute_url()), 'og:title')
+        Profile.objects.filter(user=self.ade).update(updates_visibility='private')
+        self.assertEqual(self.client.get(self.post.get_absolute_url()).status_code, 404)
+
+    def test_show_more_returns_just_the_next_cards(self):
+        for n in range(16):
+            Update.objects.create(author=self.ngozi, text=f'Post {n}')
+        self.client.force_login(self.ngozi)
+        part = self.client.get(reverse('profiles:home'), {'page': 2, 'partial': 1})
+        self.assertTemplateUsed(part, 'profiles/_post_page.html')
+        self.assertTemplateNotUsed(part, 'base.html')
+
+    def test_return_addresses_stay_on_this_site(self):
+        self.client.force_login(self.ngozi)
+        response = self.client.post(reverse('profiles:react', args=[self.post.pk]),
+                                    {'kind': 'like', 'next': 'https://evil.example/'})
+        self.assertEqual(response['Location'], self.post.get_absolute_url())

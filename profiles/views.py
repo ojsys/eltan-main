@@ -3,11 +3,15 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Q
-from django.http import Http404
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.template.loader import render_to_string
+from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
+from membership.models import Events
 from portfolio.sources import eltan_certificates
 
 from . import services
@@ -25,10 +29,12 @@ from .models import (
     PUBLIC,
     VIEWER_MEMBER,
     VIEWER_OWNER,
+    Comment,
     Connection,
     DeletionRequest,
     Notification,
     Profile,
+    Reaction,
     Update,
 )
 
@@ -118,6 +124,9 @@ def detail(request, username):
 
     percent, missing = profile.completeness() if is_owner else (None, [])
     share_url = request.build_absolute_uri(profile.get_absolute_url())
+    experiences = list(profile.experiences.all()) if show['experience'] else []
+    certificates = eltan_certificates(profile.user) if show['certificates'] else []
+    first_year = min((item.start_year for item in experiences if item.start_year), default=None)
     return render(request, 'profiles/profile.html', {
         'profile': profile,
         'show': show,
@@ -125,10 +134,15 @@ def detail(request, username):
         'connection': connection,
         'connection_count': services.connection_count(profile.user),
         'connections': connections,
-        'certificates': eltan_certificates(profile.user) if show['certificates'] else [],
+        'certificates': certificates,
         'qualifications': profile.qualifications.all() if show['qualifications'] else [],
-        'experiences': profile.experiences.all() if show['experience'] else [],
-        'updates': updates,
+        'experiences': experiences,
+        # For the stats strip, from sections this viewer may already see.
+        'years_teaching': (timezone.localdate().year - first_year) if first_year else None,
+        'is_member': services.is_current_member(profile.user),
+        'updates': services.decorate(updates, request.user),
+        'reactions': REACTIONS,
+        'my_profile': Profile.objects.filter(user=request.user).first() if request.user.is_authenticated else None,
         'completeness': percent,
         'missing': missing,
         'share_url': share_url,
@@ -178,7 +192,7 @@ def set_published(request):
         except services.NetworkError as exc:
             messages.error(request, str(exc))
         else:
-            messages.success(request, 'Your profile is published. It now appears in the member directory.')
+            messages.success(request, 'Your profile is published. It now appears in eProfiles.')
     else:
         services.unpublish(profile)
         messages.success(request, 'Your profile is unpublished. Only you can see it now.')
@@ -234,7 +248,7 @@ def connect(request, username):
             messages.success(request, f'You are connected with {profile.full_name}.')
         else:
             messages.success(request, f'Connection request sent to {profile.full_name}.')
-    return redirect(request.POST.get('next') or profile.get_absolute_url())
+    return redirect(_safe_next(request, profile.get_absolute_url()))
 
 
 @login_required
@@ -258,10 +272,29 @@ def disconnect(request, username):
     profile = get_object_or_404(Profile, username=username)
     if services.remove_connection(request.user, profile.user):
         messages.success(request, 'Done.')
-    return redirect(request.POST.get('next') or profile.get_absolute_url())
+    return redirect(_safe_next(request, profile.get_absolute_url()))
 
 
 # --- updates and the feed (PR-8) -----------------------------------------------------
+
+def _safe_next(request, default):
+    """A same-site address to return to, or the default."""
+    target = request.POST.get('next') or request.GET.get('next') or ''
+    if target and url_has_allowed_host_and_scheme(target, {request.get_host()}, request.is_secure()):
+        return target
+    return default
+
+
+def _wants_json(request):
+    return 'application/json' in request.headers.get('Accept', '')
+
+
+def home(request):
+    """eProfiles' front door: the feed for members, the directory for visitors."""
+    if request.user.is_authenticated:
+        return feed(request)
+    return directory(request)
+
 
 @login_required
 def feed(request):
@@ -277,15 +310,103 @@ def feed(request):
         else:
             messages.success(
                 request, 'Posted.' if update.is_approved
-                else 'Thank you — your update will appear once an admin has approved it.',
+                else 'Thank you — your post will appear once an admin has approved it.',
             )
-            return redirect('profiles:feed')
-    page = Paginator(services.feed_for(request.user), 20).get_page(request.GET.get('page'))
+            return redirect('profiles:home')
+
+    scope = services.FEED_NETWORK if request.GET.get('show') == 'network' else services.FEED_ALL
+    page = Paginator(services.feed_for(request.user, scope), 15).get_page(request.GET.get('page'))
+    posts = services.decorate(page.object_list, request.user)
+    if request.GET.get('partial') == '1':
+        # "Show more" fetches the next page's cards and appends them.
+        return render(request, 'profiles/_post_page.html', {'posts': posts, 'page': page, 'scope': scope})
+
     my_profile = Profile.objects.filter(user=request.user).first()
+    percent, missing = my_profile.completeness() if my_profile else (0, [])
+    today = timezone.localdate()
     return render(request, 'profiles/feed.html', {
-        'form': form, 'page': page, 'my_profile': my_profile,
+        'form': form, 'page': page, 'posts': posts, 'scope': scope, 'my_profile': my_profile,
+        'completeness': percent, 'missing': missing,
+        'connection_count': services.connection_count(request.user),
+        'pending_requests': Connection.objects.filter(recipient=request.user, status=Connection.PENDING).count(),
         'has_connections': bool(Connection.connected_user_ids(request.user)),
+        'suggestions': services.people_you_may_know(request.user),
+        'upcoming_events': Events.objects.filter(is_published=True)
+                                         .filter(Q(event_date__gte=today) | Q(event_end_date__gte=today))
+                                         .order_by('event_date')[:3],
+        'reactions': REACTIONS,
     })
+
+
+REACTIONS = [(kind, label, Reaction.ICONS[kind]) for kind, label in Reaction.KIND_CHOICES]
+
+
+def post(request, pk):
+    """One post with all its comments: the link that is shared."""
+    update = get_object_or_404(Update.objects.select_related('author__profile'), pk=pk)
+    if not services.can_read(request.user, update):
+        raise Http404('No such post.')
+    decorated = services.decorate([update], request.user, comments_per_post=None)[0]
+    return render(request, 'profiles/post.html', {
+        'post': decorated, 'reactions': REACTIONS, 'full_thread': True,
+        'my_profile': Profile.objects.filter(user=request.user).first() if request.user.is_authenticated else None,
+    })
+
+
+@login_required
+@require_POST
+def react(request, pk):
+    update = get_object_or_404(Update, pk=pk)
+    kind = request.POST.get('kind') or None
+    try:
+        mine = services.react(request.user, update, kind)
+    except services.NetworkError as exc:
+        if _wants_json(request):
+            return JsonResponse({'error': str(exc)}, status=400)
+        messages.error(request, str(exc))
+        return redirect(_safe_next(request, update.get_absolute_url()))
+    if _wants_json(request):
+        decorated = services.decorate([update], request.user, comments_per_post=0)[0]
+        return JsonResponse({
+            'mine': mine,
+            'label': decorated.my_reaction_label,
+            'icon': decorated.my_reaction_icon,
+            'total': decorated.reaction_total,
+            'kinds': [icon for _, icon in decorated.reaction_kinds],
+        })
+    return redirect(_safe_next(request, update.get_absolute_url()))
+
+
+@login_required
+@require_POST
+def comment(request, pk):
+    update = get_object_or_404(Update, pk=pk)
+    try:
+        new = services.add_comment(request.user, update, request.POST.get('text'))
+    except services.NetworkError as exc:
+        if _wants_json(request):
+            return JsonResponse({'error': str(exc)}, status=400)
+        messages.error(request, str(exc))
+        return redirect(_safe_next(request, update.get_absolute_url()))
+    if _wants_json(request):
+        html = render_to_string('profiles/_comment.html', {
+            'comment': new, 'post': update, 'next_url': _safe_next(request, update.get_absolute_url()),
+        }, request=request)
+        return JsonResponse({'html': html, 'total': Comment.shown().filter(update=update).count()})
+    return redirect(_safe_next(request, update.get_absolute_url()) + f'#comment-{new.pk}')
+
+
+@login_required
+@require_POST
+def delete_comment(request, pk):
+    target = get_object_or_404(Comment.objects.select_related('update'), pk=pk)
+    try:
+        services.delete_comment(request.user, target)
+    except services.NetworkError as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, 'Comment deleted.')
+    return redirect(_safe_next(request, target.update.get_absolute_url()))
 
 
 @login_required
@@ -294,7 +415,7 @@ def delete_update(request, pk):
     update = get_object_or_404(Update, pk=pk, author=request.user)
     update.delete()
     messages.success(request, 'Your update has been deleted.')
-    return redirect(request.POST.get('next') or 'profiles:feed')
+    return redirect(_safe_next(request, reverse('profiles:home')))
 
 
 # --- reports (PR-11) ---------------------------------------------------------------
@@ -307,8 +428,12 @@ def report(request, kind, pk):
         target_kwargs = {'profile': target}
     elif kind == 'update':
         target = get_object_or_404(Update, pk=pk)
-        back = request.GET.get('next') or 'profiles:feed'
+        back = _safe_next(request, reverse('profiles:home'))
         target_kwargs = {'update': target}
+    elif kind == 'comment':
+        target = get_object_or_404(Comment, pk=pk)
+        back = _safe_next(request, target.update.get_absolute_url())
+        target_kwargs = {'comment': target}
     else:
         raise Http404()
 
@@ -321,7 +446,7 @@ def report(request, kind, pk):
             messages.error(request, str(exc))
         else:
             messages.success(request, 'Thank you. An ELTAN admin will review your report.')
-        return redirect(request.POST.get('next') or back)
+        return redirect(_safe_next(request, back))
     return render(request, 'profiles/report.html', {
         'form': form, 'kind': kind, 'target': target, 'next': request.GET.get('next', ''),
     })

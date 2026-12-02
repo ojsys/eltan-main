@@ -1,0 +1,10 @@
+{# One form field in the eProfile editor. Pass field; optional label, hint, icon. #}
+<div class="ep-field{% if field.errors %} has-error{% endif %}">
+    <label for="{{ field.id_for_label }}">{{ label|default:field.label }}</label>
+    <div class="ep-control{% if icon %} has-icon{% endif %}">{% if icon %}<span class="material-icons" aria-hidden="true">{{ icon }}</span>{% endif %}{{ field }}</div>
+    <div class="ep-field-foot">
+        {% if hint %}<span class="ep-hint">{{ hint }}</span>{% else %}<span></span>{% endif %}
+        <span class="ep-count" data-ep-count-for="{{ field.id_for_label }}" aria-live="polite"></span>
+    </div>
+    {% for error in field.errors %}<p class="ep-error"><span class="material-icons" aria-hidden="true">error_outline</span>{{ error }}</p>{% endfor %}
+</div>

@@ -1,14 +1,14 @@
 {% extends 'base.html' %}
 
-{% block title %}Member directory | ELTAN{% endblock %}
-{% block meta_description %}Find English language teachers and lecturers across Nigeria in the ELTAN member directory.{% endblock %}
+{% block title %}eProfiles: find ELTAN members | ELTAN{% endblock %}
+{% block meta_description %}Find English language teachers and lecturers across Nigeria in ELTAN eProfiles.{% endblock %}
 {% block extra_css %}{% include 'profiles/_styles.html' %}{% endblock %}
 
 {% block content %}
 <section class="page-header">
     <div class="container">
-        <p class="subtitle">Network</p>
-        <h1>Member directory</h1>
+        <p class="subtitle">ELTAN network</p>
+        <h1>eProfiles</h1>
         <p class="description">English language teachers and lecturers across Nigeria</p>
     </div>
 </section>
@@ -18,7 +18,7 @@
     {% if user.is_authenticated %}
     <div class="pr-banner info">
         {% if my_profile and my_profile.is_published %}
-        <span>Your profile is in the directory.</span>
+        <span>Your eProfile is live.</span>
         <span style="display:flex; gap:.5rem; flex-wrap:wrap;">
             <a href="{{ my_profile.get_absolute_url }}" class="btn-modern btn-outline-modern">My profile</a>
             <a href="{% url 'profiles:feed' %}" class="btn-modern btn-outline-modern">Feed</a>

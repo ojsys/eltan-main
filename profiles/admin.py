@@ -4,6 +4,7 @@ from django.utils.html import format_html
 
 from . import services
 from .models import (
+    Comment,
     Connection,
     DeletionRequest,
     Experience,
@@ -93,20 +94,46 @@ class UpdateAdmin(admin.ModelAdmin):
         self.message_user(request, f'{queryset.update(is_hidden=False, hidden_reason="")} restored.', messages.SUCCESS)
 
 
+@admin.register(Comment)
+class CommentAdmin(admin.ModelAdmin):
+    list_display = ('author', 'short_text', 'update', 'created_at', 'is_hidden', 'open_reports')
+    list_filter = ('is_hidden',)
+    search_fields = ('text', 'author__email', 'author__first_name', 'author__last_name')
+    raw_id_fields = ('author', 'update')
+    actions = ['hide', 'unhide']
+
+    @admin.display(description='Comment')
+    def short_text(self, obj):
+        return obj.text[:80]
+
+    @admin.display(description='Open reports')
+    def open_reports(self, obj):
+        return obj.reports.filter(status=Report.OPEN).count()
+
+    @admin.action(description='Hide')
+    def hide(self, request, queryset):
+        count = queryset.update(is_hidden=True, hidden_reason='Hidden by an admin')
+        self.message_user(request, f'{count} hidden.', messages.SUCCESS)
+
+    @admin.action(description='Unhide')
+    def unhide(self, request, queryset):
+        self.message_user(request, f'{queryset.update(is_hidden=False, hidden_reason="")} restored.', messages.SUCCESS)
+
+
 @admin.register(Report)
 class ReportAdmin(admin.ModelAdmin):
     """The moderation queue: open reports first."""
 
     list_display = ('created_at', 'reason', 'target_link', 'reporter', 'status', 'handled_by')
     list_filter = ('status', 'reason')
-    readonly_fields = ('reporter', 'profile', 'update', 'reason', 'details', 'created_at',
+    readonly_fields = ('reporter', 'profile', 'update', 'comment', 'reason', 'details', 'created_at',
                        'handled_by', 'handled_at', 'target_link', 'update_text')
     fields = ('target_link', 'update_text', 'reason', 'details', 'reporter', 'created_at',
               'status', 'action_note', 'handled_by', 'handled_at')
-    actions = ['hide_update', 'suspend_profile', 'dismiss']
+    actions = ['hide_update', 'hide_comment', 'suspend_profile', 'dismiss']
 
     def get_queryset(self, request):
-        return super().get_queryset(request).select_related('profile__user', 'update__author', 'reporter')
+        return super().get_queryset(request).select_related('profile__user', 'update__author', 'comment__author', 'reporter')
 
     def get_ordering(self, request):
         return ['-status', '-created_at']   # descending, 'open' comes before 'dismissed' and 'actioned'
@@ -119,11 +146,16 @@ class ReportAdmin(admin.ModelAdmin):
         if obj.profile_id:
             return format_html('Profile: <a href="{}" target="_blank">{}</a>',
                                obj.profile.get_absolute_url(), obj.profile.full_name)
-        return format_html('Update by {} (<a href="{}">open</a>)', obj.update.author,
+        if obj.comment_id:
+            return format_html('Comment by {} (<a href="{}">open</a>)', obj.comment.author,
+                               f'../../comment/{obj.comment_id}/change/')
+        return format_html('Post by {} (<a href="{}">open</a>)', obj.update.author,
                            f'../../update/{obj.update_id}/change/')
 
-    @admin.display(description='Update text')
+    @admin.display(description='Reported text')
     def update_text(self, obj):
+        if obj.comment_id:
+            return obj.comment.text
         return obj.update.text if obj.update_id else '—'
 
     def save_model(self, request, obj, form, change):
@@ -142,6 +174,17 @@ class ReportAdmin(admin.ModelAdmin):
             services.resolve_report(report, by=request.user, status=Report.ACTIONED, note='Update hidden')
             done += 1
         self.message_user(request, f'{done} update(s) hidden.', messages.SUCCESS)
+
+    @admin.action(description='Hide the reported comment and close the report')
+    def hide_comment(self, request, queryset):
+        done = 0
+        for report in queryset.filter(comment__isnull=False):
+            Comment.objects.filter(pk=report.comment_id).update(
+                is_hidden=True, hidden_reason=f'Report: {report.get_reason_display()}',
+            )
+            services.resolve_report(report, by=request.user, status=Report.ACTIONED, note='Comment hidden')
+            done += 1
+        self.message_user(request, f'{done} comment(s) hidden.', messages.SUCCESS)
 
     @admin.action(description='Suspend the member responsible and close the report')
     def suspend_profile(self, request, queryset):
