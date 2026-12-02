@@ -613,3 +613,49 @@ class FeedTests(NetworkTestCase):
         response = self.client.post(reverse('profiles:react', args=[self.post.pk]),
                                     {'kind': 'like', 'next': 'https://evil.example/'})
         self.assertEqual(response['Location'], self.post.get_absolute_url())
+
+
+class NetworkPagesTests(NetworkTestCase):
+    """Directory and My network in the eProfiles design (2026-12-02)."""
+
+    def setUp(self):
+        super().setUp()
+        self.ngozi = self.make_user('n@example.com')
+        self.ade = self.make_user('a@example.com', 'Ade', 'Bello')
+        self.kemi = self.make_user('k@example.com', 'Kemi', 'Lawal')
+        for user in (self.ngozi, self.ade, self.kemi):
+            self.published(user, institution='Queen Amina College')
+        services.request_connection(self.ade, self.ngozi.profile)            # Ade asks Ngozi
+        self.client.force_login(self.ngozi)
+
+    def cards(self, page):
+        return {p.user_id: (p.conn_state, p.is_me) for p in page.context['page'].object_list}
+
+    def test_directory_cards_know_the_connection_state(self):
+        page = self.client.get(reverse('profiles:directory'))
+        cards = self.cards(page)
+        self.assertEqual(cards[self.ade.pk][0], 'received')
+        self.assertEqual(cards[self.kemi.pk][0], None)
+        self.assertTrue(cards[self.ngozi.pk][1])
+        self.assertContains(page, 'Accept')
+
+    def test_cards_hide_an_institution_kept_from_this_viewer(self):
+        Profile.objects.filter(user=self.kemi).update(institution_visibility='members')
+        self.client.logout()
+        page = self.client.get(reverse('profiles:directory'))
+        kemi = next(p for p in page.context['page'].object_list if p.user_id == self.kemi.pk)
+        self.assertEqual(kemi.card_institution, '')
+
+    def test_my_network_opens_on_invitations_when_some_are_waiting(self):
+        page = self.client.get(reverse('profiles:connections'))
+        self.assertEqual(page.context['tab'], 'invitations')
+        self.assertContains(page, 'Ade Bello')
+
+    def test_accepting_returns_to_the_page_it_came_from(self):
+        connection = Connection.objects.get(requester=self.ade)
+        response = self.client.post(reverse('profiles:respond', args=[connection.pk]),
+                                    {'accept': '1', 'next': reverse('profiles:directory') + '?state=KD'})
+        self.assertEqual(response['Location'], reverse('profiles:directory') + '?state=KD')
+        page = self.client.get(reverse('profiles:connections'))
+        self.assertEqual(page.context['tab'], 'connections')
+        self.assertEqual([p.user_id for p, _ in page.context['connected']], [self.ade.pk])

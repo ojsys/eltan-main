@@ -1,65 +1,145 @@
 {% extends 'base.html' %}
+{% load eprofile_tags %}
 
-{% block title %}My connections | ELTAN{% endblock %}
-{% block extra_css %}<meta name="robots" content="noindex">{% include 'profiles/_styles.html' %}{% endblock %}
+{% block title %}My network | ELTAN eProfiles{% endblock %}
+{% block extra_css %}<meta name="robots" content="noindex">
+{% include 'profiles/_styles.html' %}
+{% include 'profiles/_eprofile_styles.html' %}
+{% include 'profiles/_feed_styles.html' %}
+{% include 'profiles/_network_styles.html' %}
+{% endblock %}
 
 {% block content %}
-<section class="page-header">
-    <div class="container">
-        <p class="subtitle">Network</p>
-        <h1>My connections</h1>
-    </div>
-</section>
+<div class="ep fp">
+<div class="fp-layout nx-layout">
+    {% include 'profiles/_network_side.html' with active='network' %}
 
-<section class="content-container">
-<div class="pr-wrap pr-stack" style="max-width:820px;">
-    {% if messages %}{% for message in messages %}
-        <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %}">{{ message }}</div>
-    {% endfor %}{% endif %}
+    <main class="nx-main">
+        {% if messages %}{% for message in messages %}
+            <div class="ep-flash{% if message.tags == 'error' %} error{% endif %}" role="status">{{ message }}</div>
+        {% endfor %}{% endif %}
 
-    {% if not my_profile or not my_profile.is_published %}
-    <div class="pr-banner warn"><span>Publish your profile so colleagues can see who is asking to connect.</span>
-        <a href="{% url 'profiles:me' %}" class="btn-modern btn-primary-modern">My profile</a></div>
-    {% endif %}
+        {% if not my_profile or not my_profile.is_published %}
+        <div class="ep-notice warn"><span>Publish your eProfile so colleagues can see who is asking to connect.</span>
+            <a href="{% url 'profiles:me' %}" class="ep-btn ep-btn-primary ep-btn-sm">My eProfile</a></div>
+        {% endif %}
 
-    <div class="card-modern"><div class="card-body">
-        <h2 class="pr-section-title">Requests for you</h2>
-        {% for c in incoming %}
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap; padding:.4rem 0;">
-            {% with p=c.requester.profile %}
-            <a href="{{ p.get_absolute_url }}" class="pr-mini">{% include 'profiles/_avatar.html' with profile=p %}<span><strong>{{ p.full_name }}</strong>{% if p.headline %}<small>{{ p.headline|truncatechars:60 }}</small>{% endif %}</span></a>
-            {% endwith %}
-            <span style="display:flex; gap:.4rem;">
-                <form method="post" action="{% url 'profiles:respond' c.pk %}">{% csrf_token %}<input type="hidden" name="accept" value="1"><button class="btn-modern btn-primary-modern" type="submit">Accept</button></form>
-                <form method="post" action="{% url 'profiles:respond' c.pk %}">{% csrf_token %}<input type="hidden" name="accept" value="0"><button class="btn-modern btn-outline-modern" type="submit">Decline</button></form>
-            </span>
-        </div>
-        {% empty %}<p style="margin:0; color:#757575;">No requests waiting.</p>{% endfor %}
-    </div></div>
+        <section class="ep-card nx-panel">
+            <header class="nx-panel-head">
+                <h1>My network</h1>
+                <a href="{% url 'profiles:directory' %}" class="ep-btn ep-btn-ghost ep-btn-sm"><span class="material-icons" aria-hidden="true">travel_explore</span> Find colleagues</a>
+            </header>
+            <nav class="nx-tabs" aria-label="Network">
+                <a href="?tab=invitations" class="{% if tab == 'invitations' %}is-on{% endif %}" {% if tab == 'invitations' %}aria-current="page"{% endif %}>Invitations{% if incoming %}<span class="nx-count nx-count-hot">{{ incoming|length }}</span>{% endif %}</a>
+                <a href="?tab=connections" class="{% if tab == 'connections' %}is-on{% endif %}" {% if tab == 'connections' %}aria-current="page"{% endif %}>Connections<span class="nx-count">{{ connected|length }}</span></a>
+                <a href="?tab=sent" class="{% if tab == 'sent' %}is-on{% endif %}" {% if tab == 'sent' %}aria-current="page"{% endif %}>Sent{% if outgoing %}<span class="nx-count">{{ outgoing|length }}</span>{% endif %}</a>
+            </nav>
 
-    <div class="card-modern"><div class="card-body">
-        <h2 class="pr-section-title">Connected ({{ connected|length }}) <a href="{% url 'profiles:directory' %}" style="font-size:.85rem; color:#C5630C; font-weight:600;">Find colleagues</a></h2>
-        {% for p in connected %}
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:1rem;">
-            <a href="{{ p.get_absolute_url }}" class="pr-mini">{% include 'profiles/_avatar.html' with profile=p %}<span><strong>{{ p.full_name }}</strong>{% if p.headline %}<small>{{ p.headline|truncatechars:60 }}</small>{% endif %}</span></a>
-            <form method="post" action="{% url 'profiles:disconnect' p.username %}" onsubmit="return window.confirm('Remove this connection?');">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="btn-modern btn-outline-modern" type="submit" style="font-size:.8rem;">Remove</button></form>
-        </div>
-        {% empty %}<p style="margin:0; color:#757575;">No connections yet. Find colleagues in eProfiles.</p>{% endfor %}
-    </div></div>
+            {% if tab == 'invitations' %}
+                {% if incoming %}
+                <ul class="nx-list">
+                    {% for c in incoming %}{% with p=c.requester.profile %}
+                    <li class="nx-row">
+                        <a href="{{ p.get_absolute_url }}" class="fp-av nx-row-av">{% include 'profiles/_avatar.html' with profile=p %}</a>
+                        <div class="nx-row-who">
+                            <a href="{{ p.get_absolute_url }}" class="fp-name">{{ p.full_name }}</a>
+                            {% if p.headline %}<span class="nx-row-headline">{{ p.headline }}</span>{% endif %}
+                            <span class="nx-row-when">Wants to connect · {{ c.created_at|ago }}</span>
+                        </div>
+                        <div class="nx-row-actions">
+                            <form method="post" action="{% url 'profiles:respond' c.pk %}">{% csrf_token %}<input type="hidden" name="accept" value="0"><input type="hidden" name="next" value="{{ request.get_full_path }}"><button type="submit" class="ep-btn ep-btn-quiet ep-btn-sm">Ignore</button></form>
+                            <form method="post" action="{% url 'profiles:respond' c.pk %}">{% csrf_token %}<input type="hidden" name="accept" value="1"><input type="hidden" name="next" value="{{ request.get_full_path }}"><button type="submit" class="ep-btn ep-btn-primary ep-btn-sm">Accept</button></form>
+                        </div>
+                    </li>
+                    {% endwith %}{% endfor %}
+                </ul>
+                {% else %}
+                <p class="ep-empty nx-empty"><span class="material-icons" aria-hidden="true">mark_email_read</span>No invitations waiting. When someone asks to connect, it appears here.</p>
+                {% endif %}
 
-    {% if outgoing %}
-    <div class="card-modern"><div class="card-body">
-        <h2 class="pr-section-title">Requests you sent</h2>
-        {% for c in outgoing %}
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:1rem;">
-            {% with p=c.recipient.profile %}
-            <a href="{{ p.get_absolute_url }}" class="pr-mini">{% include 'profiles/_avatar.html' with profile=p %}<span><strong>{{ p.full_name }}</strong><small>Sent {{ c.created_at|timesince }} ago</small></span></a>
-            <form method="post" action="{% url 'profiles:disconnect' p.username %}">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="btn-modern btn-outline-modern" type="submit" style="font-size:.8rem;">Withdraw</button></form>
-            {% endwith %}
-        </div>
-        {% endfor %}
-    </div></div>
-    {% endif %}
+            {% elif tab == 'sent' %}
+                {% if outgoing %}
+                <ul class="nx-list">
+                    {% for c in outgoing %}{% with p=c.recipient.profile %}
+                    <li class="nx-row">
+                        <a href="{{ p.get_absolute_url }}" class="fp-av nx-row-av">{% include 'profiles/_avatar.html' with profile=p %}</a>
+                        <div class="nx-row-who">
+                            <a href="{{ p.get_absolute_url }}" class="fp-name">{{ p.full_name }}</a>
+                            {% if p.headline %}<span class="nx-row-headline">{{ p.headline }}</span>{% endif %}
+                            <span class="nx-row-when">Sent {{ c.created_at|timesince }} ago</span>
+                        </div>
+                        <div class="nx-row-actions">
+                            <form method="post" action="{% url 'profiles:disconnect' p.username %}">{% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}"><button type="submit" class="ep-btn ep-btn-ghost ep-btn-sm">Withdraw</button></form>
+                        </div>
+                    </li>
+                    {% endwith %}{% endfor %}
+                </ul>
+                {% else %}
+                <p class="ep-empty nx-empty"><span class="material-icons" aria-hidden="true">outgoing_mail</span>No requests waiting on a reply.</p>
+                {% endif %}
+
+            {% else %}
+                {% if connected %}
+                <div class="nx-filter-bar">
+                    <span class="material-icons" aria-hidden="true">search</span>
+                    <label class="ep-vh" for="nx-find">Search your connections</label>
+                    <input type="search" id="nx-find" placeholder="Search your {{ connected|length }} connection{{ connected|length|pluralize }}" data-nx-find>
+                </div>
+                <ul class="nx-list" data-nx-list>
+                    {% for p, since in connected %}
+                    <li class="nx-row" data-nx-name="{{ p.full_name|lower }} {{ p.headline|lower }}">
+                        <a href="{{ p.get_absolute_url }}" class="fp-av nx-row-av">{% include 'profiles/_avatar.html' with profile=p %}</a>
+                        <div class="nx-row-who">
+                            <a href="{{ p.get_absolute_url }}" class="fp-name">{{ p.full_name }}</a>
+                            {% if p.headline %}<span class="nx-row-headline">{{ p.headline }}</span>{% endif %}
+                            <span class="nx-row-when">Connected {{ since|date:"j M Y" }}</span>
+                        </div>
+                        <div class="nx-row-actions">
+                            <a href="{{ p.get_absolute_url }}" class="ep-btn ep-btn-ghost ep-btn-sm">View</a>
+                            <details class="fp-menu">
+                                <summary aria-label="More actions for {{ p.full_name }}"><span class="material-icons" aria-hidden="true">more_horiz</span></summary>
+                                <div class="fp-menu-list" role="menu">
+                                    <form method="post" action="{% url 'profiles:disconnect' p.username %}" onsubmit="return window.confirm('Remove {{ p.full_name|escapejs }} from your connections?');">
+                                        {% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                        <button type="submit" role="menuitem" class="danger"><span class="material-icons" aria-hidden="true">person_remove</span>Remove connection</button>
+                                    </form>
+                                </div>
+                            </details>
+                        </div>
+                    </li>
+                    {% endfor %}
+                </ul>
+                <p class="ep-empty nx-empty" data-nx-none hidden><span class="material-icons" aria-hidden="true">search_off</span>No connection matches that name.</p>
+                {% else %}
+                <p class="ep-empty nx-empty"><span class="material-icons" aria-hidden="true">group_add</span>No connections yet. Find colleagues in eProfiles and connect with them.</p>
+                {% endif %}
+            {% endif %}
+        </section>
+
+        {% if suggestions %}
+        <section class="nx-suggest">
+            <div class="nx-results-head"><h2>People you may know</h2><a href="{% url 'profiles:directory' %}" class="fp-side-more">See all <span class="material-icons" aria-hidden="true">arrow_forward</span></a></div>
+            <div class="nx-grid">
+                {% for person in suggestions %}{% include 'profiles/_person_card.html' with can_connect=my_profile.is_published %}{% endfor %}
+            </div>
+        </section>
+        {% endif %}
+    </main>
 </div>
-</section>
+</div>
+<script>
+(function () {
+    var find = document.querySelector('[data-nx-find]');
+    if (!find) { return; }
+    var rows = document.querySelectorAll('[data-nx-list] [data-nx-name]'), none = document.querySelector('[data-nx-none]');
+    find.addEventListener('input', function () {
+        var q = find.value.trim().toLowerCase(), shown = 0;
+        rows.forEach(function (row) { var on = !q || row.dataset.nxName.indexOf(q) !== -1; row.hidden = !on; if (on) { shown++; } });
+        none.hidden = shown > 0;
+    });
+    document.addEventListener('click', function (e) {
+        document.querySelectorAll('.fp-menu[open]').forEach(function (m) { if (!m.contains(e.target)) { m.open = false; } });
+    });
+}());
+</script>
 {% endblock %}

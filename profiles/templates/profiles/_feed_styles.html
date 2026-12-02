@@ -214,7 +214,11 @@
     @media (max-width:780px) {
         .fp-layout { grid-template-columns:minmax(0,1fr); gap:.75rem; }
         .fp-left { position:static; } .fp-right { grid-column:1; }
-        .fp-left .fp-shortcuts, .fp-me-cover, .fp-me-inst, .fp-me-headline { display:none; }
+        .fp-me-cover, .fp-me-inst, .fp-me-headline { display:none; }
+        .fp-shortcuts { display:flex; gap:.25rem; overflow-x:auto; scrollbar-width:none; padding:.35rem !important; }
+        .fp-shortcuts::-webkit-scrollbar { display:none; }
+        .fp-shortcuts a { flex:none; padding:.45rem .8rem !important; border-radius:999px !important; font-size:.84rem !important; }
+        .fp-shortcuts .ep-chev { display:none; }
         .fp-me { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:0 .8rem; padding:.8rem 1rem; text-align:left; }
         .fp-me-av { margin:0 !important; grid-row:span 2; }
         .fp-me-av .pr-avatar, .fp-me-av img.pr-avatar { --av:48px; width:48px !important; height:48px !important; border-width:0 !important; }
