@@ -429,3 +429,4 @@ SECURITY_INCIDENT_RESOLUTION.md
 # React UI (frontend/): dependencies are installed locally; the built bundle in
 # frontend/static/frontend/bundle IS committed, because the server has no Node.
 frontend/node_modules/
+!frontend/package-lock.json
