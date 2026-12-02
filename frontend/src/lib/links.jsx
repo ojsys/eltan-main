@@ -22,6 +22,7 @@ const REACT_PAGES = [
   /^\/(sigs\/(\d+\/)?|add_sigs\/)$/,
   /^\/gallery\/([^/]+\/(manage\/)?)?$/,
   /^\/(resources|newsletters)\/$/,
+  /^\/(accounts\/member_search\/|verify-certificate\/\d+\/|download_certificate\/download_certificate\/certificate\/)$/,
   /^\/profile\/update\/$/,
   /^\/subscribe\/$/,
   /^\/(subscribe_success|subscription_pending)\/$/,

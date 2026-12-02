@@ -1,1 +1,0 @@
-# Payments app for automated Paystack integration

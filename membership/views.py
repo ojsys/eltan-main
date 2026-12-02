@@ -62,16 +62,8 @@ url = settings.PAYSTACK_INITIALIZE_PAYMENT_URL
 
 
 def index(request):
-    user=request.user
-    events = Events.objects.filter()[:1]
-    
-    upcoming_conferences = EltanConference.objects.filter(
-        end_date__gte=timezone.now().date(),
-        is_active=True
-    ).order_by('-created_at')[:1]  # Limit to 1 most recent
-    
-    context = {'title': 'ELTAN - Home', 'events': events, 'subscription': subscription, 'conferences': upcoming_conferences,}
-    return render(request, 'membership/index.html', context)
+    """The old home page's address. The current home page replaced it."""
+    return redirect('home', permanent=True)
 
 def home_redesigned(request):
     """The home page (React: Public/Home). Copy comes from the CMS, with defaults."""
@@ -1457,6 +1449,24 @@ def _receipt_text_body(registration):
 
 ################## Payment Success views
 @csrf_exempt
+def _payment_result(request, registration):
+    """After Paystack: the attendee's ticket, or where the payment stands."""
+    from frontend.inertia import render_page
+
+    conference = registration.conference
+    return render_page(request, 'Conferences/PaymentResult', {
+        'conference': _conference_card(conference),
+        'registration': {
+            'paid': registration.payment_status == 'completed',
+            'ticket': registration.ticket_id or '',
+            'receiptSentTo': registration.contact_email if registration.receipt_sent_at else '',
+            'reference': registration.paystack_ref or registration.payment_reference or '',
+            'detailUrl': reverse('conference_registration_detail', args=[registration.pk])
+            if request.user.is_authenticated and registration.user_id == request.user.pk else None,
+        },
+    }, title='Registration confirmed' if registration.payment_status == 'completed' else 'Registration', noindex=True)
+
+
 def payment_success(request):
     payment_ref = request.GET.get('reference') or request.POST.get('reference')
     internal_ref = request.GET.get('payment_ref') or payment_ref
@@ -1484,10 +1494,7 @@ def payment_success(request):
             # ticket, and send the receipt if it never actually went out.
             if registration.receipt_pending:
                 send_registration_receipt(registration)
-            return render(request, 'membership/payment_success.html', {
-                'registration': registration,
-                'conference': registration.conference,
-            })
+            return _payment_result(request, registration)
 
         # Verify transaction with Paystack
         headers = {"Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}"}
@@ -1542,10 +1549,7 @@ def payment_success(request):
             )
 
         messages.success(request, "Registration payment completed successfully!")
-        return render(request, 'membership/payment_success.html', {
-            'registration': registration,
-            'conference': registration.conference
-        })
+        return _payment_result(request, registration)
 
     except EltanConferenceRegistration.DoesNotExist:
         logger.error(f"Registration not found. Payment ref: {payment_ref}, Internal ref: {internal_ref}")
@@ -2458,8 +2462,8 @@ def sponsor_application(request, pk):
 #----------  My CPDs Views --------------------------
 @login_required
 def my_cpds(request):
-    context = {}
-    return render(request, 'membership/my_cpds.html', context)
+    """CPD records now live in the CPD portfolio."""
+    return redirect('portfolio:overview')
 
 
 
@@ -2508,7 +2512,8 @@ def profile_update_success(request):
 # ----------- Download Certificate Views -------------------
 @login_required
 def view_certs(request):
-    return render(request,'membership/my_certs.html')
+    """The old certificates address; the certificates page replaced it."""
+    return redirect('list_certificates')
 
 
 def makeQRcode(url):
@@ -2663,30 +2668,25 @@ def list_certificates(request):
 
 
 def verify_certificate(request, subscription_id):
-    try:
-        # Get the subscription
-        subscription = get_object_or_404(Subscription, id=subscription_id)
-        
-        # Get certificate details
+    """Public: is this membership certificate genuine? (The QR code on it points here.)"""
+    from frontend.inertia import render_page
+
+    subscription = Subscription.objects.select_related('user').filter(id=subscription_id).first()
+    if not subscription:
+        result = {'state': 'missing'}
+    else:
         certificate = Certificate.objects.filter(subscription=subscription).first()
-        
-        context = {
-            'is_valid': True,
-            'member_name': f"{subscription.user.first_name} {subscription.user.last_name}",
-            'eltan_number': subscription.user.eltan_number,
-            'eltan_year': subscription.eltan_year,
-            'issue_date': certificate.generated_date if certificate else None,
-            'subscription': subscription,
+        user = subscription.user
+        result = {
+            'state': 'valid' if subscription.payment_status == 'paid' else 'unpaid',
+            'name': f'{user.first_name} {user.last_name}'.strip(),
+            'eltanNumber': f'#00{user.eltan_number}' if user.eltan_number else '',
+            'year': subscription.eltan_year,
+            'issuedAt': certificate.generated_date if certificate else None,
+            'start': subscription.start_date, 'end': subscription.end_date,
         }
-        
-        return render(request, 'membership/verify_certificate.html', context)
-        
-    except Http404:
-        context = {
-            'is_valid': False,
-            'error_message': 'Certificate not found or invalid.'
-        }
-        return render(request, 'membership/verify_certificate.html', context)
+    return render_page(request, 'Member/VerifyCertificate', {'result': result},
+                       title='Verify a membership certificate', noindex=True)
 
 
 # Event View
@@ -2786,12 +2786,12 @@ def news_detail(request, id):
 
 
 def verifiedcert(request):
-    return render(request, 'membership/verifiedcert.html')
-    
-    
-################################################################
-# # Download Recourses View
-@csrf_exempt  # Use this to bypass CSRF token requirement for demonstration purposes only.
+    """The address printed on older membership certificates, which carry no id."""
+    from frontend.inertia import render_page
+    return render_page(request, 'Member/VerifyCertificate', {'result': {'state': 'legacy'}},
+                       title='Certificate status', noindex=True)
+
+
 def _is_member(user):
     return user.is_authenticated and getattr(user, 'is_subscribed', False)
 

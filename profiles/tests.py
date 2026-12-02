@@ -529,8 +529,6 @@ class EProfileEditorTests(NetworkTestCase):
         from pathlib import Path
         layout = Path(__file__).resolve().parent.parent / 'frontend' / 'src' / 'layouts' / 'SiteLayout.jsx'
         self.assertIn("label: 'eProfiles'", layout.read_text())
-        navbar = Path(__file__).resolve().parent.parent / 'templates' / 'partials' / 'navbar.html'
-        self.assertIn('>eProfiles</a>', navbar.read_text())
 
 
 class FeedTests(NetworkTestCase):
