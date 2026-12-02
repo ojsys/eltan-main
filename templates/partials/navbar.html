@@ -1,212 +1,230 @@
 {% load static %}
-
+{% comment %}
+The site header for pages that are still Django templates. It matches the
+React header (frontend/src/layouts/SiteLayout.jsx) so moving between the two
+feels like one site. Self-contained: scoped CSS, inline SVG icons and a little
+vanilla JS, because it is included under Bootstrap 4, Bootstrap 5 and Material
+pages alike and must not depend on any of them.
+{% endcomment %}
+{% with path=request.path %}
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400..800&display=swap">
 <style>
-/* ── ELTAN Navbar ─────────────────────────────────────────── */
-#mainNav {
-    background: #fff;
-    border-bottom: 1px solid #e5e7eb;
-    padding: 0;
+#eltanHeader, #eltanHeader * { box-sizing: border-box; }
+#eltanHeader {
+    position: sticky; top: 0; z-index: 1030; width: 100%;
+    background: #fff; border-bottom: 1px solid transparent;
+    font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: #17181a; -webkit-font-smoothing: antialiased;
+    transition: background .2s, box-shadow .2s, border-color .2s;
 }
-
-#mainNav .navbar-brand {
-    display: flex;
-    align-items: center;
-    gap: 0.55rem;
-    padding: 0.6rem 0;
-    text-decoration: none;
+#eltanHeader.is-scrolled {
+    background: rgba(255,255,255,.86); border-bottom-color: #ebe6df;
+    box-shadow: 0 4px 20px -12px rgba(23,24,26,.25);
+    -webkit-backdrop-filter: saturate(1.4) blur(18px); backdrop-filter: saturate(1.4) blur(18px);
 }
-#mainNav .navbar-brand img {
-    width: 40px;
-    height: 40px;
-    border-radius: 8px;
-    object-fit: cover;
-    display: block;
+#eltanHeader a, #eltanHeader button { font: inherit; color: inherit; text-decoration: none; }
+#eltanHeader a:hover { text-decoration: none; }
+#eltanHeader button { background: none; border: 0; margin: 0; cursor: pointer; }
+#eltanHeader ul { list-style: none; margin: 0; padding: 0; }
+#eltanHeader svg { display: block; flex: none; }
+#eltanHeader :focus-visible { outline: 2px solid #e67918; outline-offset: 2px; }
+#eltanHeader .sx-bar { max-width: 80rem; margin: 0 auto; padding: 0 2rem; height: 4.25rem; display: flex; align-items: center; gap: 1rem; }
+#eltanHeader .sx-brand { display: flex; align-items: center; gap: .65rem; flex: none; }
+#eltanHeader .sx-brand img { width: 40px; height: 40px; border-radius: 12px; object-fit: cover; box-shadow: 0 0 0 1px rgba(0,0,0,.05); margin: 0; max-width: none; transition: transform .15s; }
+#eltanHeader .sx-brand:hover img { transform: scale(1.03); }
+#eltanHeader .sx-brand b { display: block; font-size: 1.125rem; line-height: 1; font-weight: 800; letter-spacing: -.02em; color: #17181a; }
+#eltanHeader .sx-brand small { display: block; margin-top: 3px; font-size: .68rem; line-height: 1; font-weight: 500; color: #78716c; letter-spacing: .01em; }
+#eltanHeader .sx-nav { display: flex; align-items: center; gap: 2px; margin-left: 1.5rem; }
+#eltanHeader .sx-link { display: inline-flex; align-items: center; gap: 4px; padding: .5rem .875rem; border-radius: 999px; font-size: .92rem; font-weight: 600; color: #57534e; line-height: 1.2; white-space: nowrap; transition: background .15s, color .15s; }
+#eltanHeader .sx-link:hover { background: #f5f5f4; color: #17181a; }
+#eltanHeader .sx-link.is-on { background: #fff7ed; color: #a54b0e; }
+#eltanHeader .sx-right { margin-left: auto; display: flex; align-items: center; gap: .5rem; }
+#eltanHeader .sx-icon-btn { position: relative; width: 40px; height: 40px; border-radius: 999px; display: grid; place-items: center; color: #57534e; transition: background .15s, color .15s; }
+#eltanHeader .sx-icon-btn:hover { background: #f5f5f4; color: #17181a; }
+#eltanHeader .sx-dot { position: absolute; top: 5px; right: 5px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 999px; background: #dc2626; color: #fff; font-size: .65rem; font-weight: 700; line-height: 18px; text-align: center; box-shadow: 0 0 0 2px #fff; }
+#eltanHeader .sx-btn { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; height: 36px; padding: 0 1rem; border-radius: 999px; font-size: .875rem; font-weight: 600; white-space: nowrap; transition: background .15s, box-shadow .15s; }
+#eltanHeader .sx-btn-primary { background: #e67918; color: #fff; box-shadow: 0 6px 16px -6px rgba(230,121,24,.7); }
+#eltanHeader .sx-btn-primary:hover { background: #c9620e; color: #fff; }
+#eltanHeader .sx-btn-ghost { color: #17181a; }
+#eltanHeader .sx-btn-ghost:hover { background: #f5f5f4; }
+#eltanHeader .sx-me { display: flex; align-items: center; gap: .5rem; padding: 2px 8px 2px 2px; border-radius: 999px; transition: background .15s; }
+#eltanHeader .sx-me:hover, #eltanHeader .sx-me[aria-expanded="true"] { background: #f5f5f4; }
+#eltanHeader .sx-avatar { width: 36px; height: 36px; border-radius: 999px; display: grid; place-items: center; background: linear-gradient(135deg, #f7923d, #c9620e); color: #fff; font-size: .75rem; font-weight: 700; }
+#eltanHeader .sx-me-name { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .875rem; font-weight: 600; }
+#eltanHeader .sx-drop { position: relative; }
+#eltanHeader .sx-menu { position: absolute; top: calc(100% + 8px); left: 0; z-index: 50; width: 18rem; padding: .5rem; border-radius: 1rem; background: #fff; box-shadow: 0 12px 32px -8px rgba(23,24,26,.18), 0 0 0 1px rgba(23,24,26,.05); animation: sx-pop .18s cubic-bezier(.2,.7,.2,1); }
+#eltanHeader .sx-menu[hidden] { display: none; }
+#eltanHeader .sx-menu.sx-right-align { left: auto; right: 0; }
+#eltanHeader .sx-menu a { display: block; padding: .6rem .75rem; border-radius: .75rem; transition: background .15s; }
+#eltanHeader .sx-menu a:hover { background: #fafaf9; }
+#eltanHeader .sx-menu a b { display: block; font-size: .875rem; font-weight: 600; color: #17181a; }
+#eltanHeader .sx-menu a span { display: block; font-size: .75rem; color: #78716c; margin-top: 1px; }
+#eltanHeader .sx-menu .sx-row { display: flex; align-items: center; gap: .75rem; font-size: .875rem; font-weight: 500; }
+#eltanHeader .sx-menu .sx-row svg { color: #78716c; }
+#eltanHeader .sx-menu .sx-danger { color: #b91c1c; }
+#eltanHeader .sx-menu .sx-danger svg { color: #b91c1c; }
+#eltanHeader .sx-menu .sx-danger:hover { background: #fef2f2; }
+#eltanHeader .sx-who { padding: .4rem .75rem .75rem; margin-bottom: .35rem; border-bottom: 1px solid #ebe6df; }
+#eltanHeader .sx-who b { display: block; font-size: .875rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#eltanHeader .sx-who span { display: block; font-size: .75rem; color: #78716c; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#eltanHeader .sx-burger { display: none; }
+#eltanHeader .sx-sheet { position: fixed; left: 0; right: 0; top: 4.25rem; bottom: 0; z-index: 1029; overflow-y: auto; background: #fff; border-top: 1px solid #ebe6df; padding: 1.25rem 1.25rem 2rem; }
+#eltanHeader .sx-sheet[hidden] { display: none; }
+#eltanHeader .sx-sheet-main a { display: block; padding: .75rem 1rem; border-radius: 1rem; font-size: 1.125rem; font-weight: 700; color: #17181a; }
+#eltanHeader .sx-sheet-main a:hover { background: #fafaf9; }
+#eltanHeader .sx-sheet-main a.is-on { background: #fff7ed; color: #a54b0e; }
+#eltanHeader .sx-sheet-more { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #ebe6df; }
+#eltanHeader .sx-sheet-more a { padding: .6rem 1rem; border-radius: .75rem; font-size: .875rem; font-weight: 600; color: #57534e; }
+#eltanHeader .sx-sheet-cta { display: grid; gap: .5rem; margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid #ebe6df; }
+#eltanHeader .sx-sheet-cta .sx-btn { height: 52px; font-size: 1rem; }
+#eltanHeader .sx-sheet-cta .sx-btn-ghost { box-shadow: inset 0 0 0 1px #ebe6df; }
+@keyframes sx-pop { from { opacity: 0; transform: translateY(-6px) scale(.98); } to { opacity: 1; transform: none; } }
+@media (max-width: 1023.98px) {
+    #eltanHeader .sx-nav { display: none; }
+    #eltanHeader .sx-burger { display: grid; color: #17181a; }
 }
-#mainNav .navbar-brand span {
-    font-size: 1.15rem;
-    font-weight: 800;
-    color: #E67918;
-    letter-spacing: -0.01em;
-    line-height: 1;
+@media (max-width: 639.98px) {
+    #eltanHeader .sx-bar { padding: 0 1.25rem; }
+    #eltanHeader .sx-brand small, #eltanHeader .sx-me-name, #eltanHeader .sx-me .sx-chev, #eltanHeader .sx-guest { display: none; }
 }
-
-#mainNav .nav-link {
-    color: #374151;
-    font-size: 0.9rem;
-    font-weight: 500;
-    padding: 0.45rem 0.75rem !important;
-    border-radius: 6px;
-    transition: color 0.15s, background 0.15s;
-}
-#mainNav .nav-link:hover,
-#mainNav .nav-link:focus {
-    color: #E67918;
-    background: rgba(230, 121, 24, 0.07);
-}
-#mainNav .nav-link.active {
-    color: #E67918;
-    font-weight: 600;
-    background: rgba(230, 121, 24, 0.08);
-}
-
-/* CTA buttons */
-#mainNav .btn-login {
-    font-size: 0.875rem;
-    font-weight: 600;
-    color: #1565C0;
-    border: 1.5px solid #1565C0;
-    border-radius: 999px;
-    padding: 0.4rem 1.1rem;
-    transition: background 0.15s, color 0.15s;
-    text-decoration: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    white-space: nowrap;
-}
-#mainNav .btn-login:hover { background: #1565C0; color: #fff; }
-
-#mainNav .btn-join {
-    font-size: 0.875rem;
-    font-weight: 600;
-    color: #fff;
-    background: #E67918;
-    border: 1.5px solid #E67918;
-    border-radius: 999px;
-    padding: 0.4rem 1.1rem;
-    transition: background 0.15s;
-    text-decoration: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    white-space: nowrap;
-}
-#mainNav .btn-join:hover { background: #c5630c; border-color: #c5630c; color: #fff; }
-
-/* Logged-in avatar */
-#mainNav .nav-avatar {
-    width: 30px;
-    height: 30px;
-    border-radius: 50%;
-    background: #1565C0;
-    color: #fff;
-    font-size: 0.7rem;
-    font-weight: 700;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-}
-
-/* Scroll shadow */
-#mainNav.scrolled { box-shadow: 0 2px 12px rgba(0,0,0,0.08); }
-
-/* Mobile tweaks */
-@media (max-width: 991px) {
-    #mainNav .navbar-collapse {
-        border-top: 1px solid #f3f4f6;
-        padding: 0.75rem 0 1rem;
-    }
-    #mainNav .navbar-nav { gap: 0.1rem; margin-bottom: 0.75rem; }
-    #mainNav .nav-link { border-radius: 8px; padding: 0.6rem 0.75rem !important; }
-    #mainNav .nav-cta { flex-direction: column; gap: 0.5rem; padding-top: 0.5rem; border-top: 1px solid #f3f4f6; }
-    #mainNav .btn-login,
-    #mainNav .btn-join { justify-content: center; width: 100%; }
-}
+@media (prefers-reduced-motion: reduce) { #eltanHeader *, #eltanHeader { transition: none !important; animation: none !important; } }
 </style>
 
-<nav class="navbar navbar-expand-lg sticky-top" id="mainNav">
-  <div class="container">
-
-    <!-- Brand / Logo -->
-    <a class="navbar-brand" href="{% url 'home' %}">
-      {% if site_settings.logo %}
-        <img src="{{ site_settings.logo.url }}" alt="{{ site_settings.site_name }}">
-      {% else %}
-        <img src="{% static 'images/logo-eltan.jpeg' %}" alt="ELTAN">
-      {% endif %}
-      <span>{{ site_settings.site_name|default:"ELTAN" }}</span>
+<header id="eltanHeader">
+  <div class="sx-bar">
+    <a class="sx-brand" href="{% url 'home' %}" aria-label="ELTAN home">
+      <img src="{% if site_settings.logo %}{{ site_settings.logo.url }}{% else %}{% static 'images/logo-eltan.jpeg' %}{% endif %}" alt="">
+      <span><b>{{ site_settings.site_name|default:"ELTAN" }}</b><small>English Language Teachers Association of Nigeria</small></span>
     </a>
 
-    <!-- Hamburger -->
-    <button class="navbar-toggler border-0" type="button"
-            data-bs-toggle="collapse" data-bs-target="#navbarContent"
-            aria-controls="navbarContent" aria-expanded="false" aria-label="Toggle navigation">
-      <span class="navbar-toggler-icon"></span>
-    </button>
-
-    <!-- Collapsible content -->
-    <div class="collapse navbar-collapse" id="navbarContent">
-
-      <!-- Nav links — centred -->
-      <ul class="navbar-nav mx-auto gap-1">
-        <li class="nav-item">
-          <a class="nav-link {% if request.resolver_match.url_name == 'home' and not request.resolver_match.app_name %}active{% endif %}"
-             href="{% url 'home' %}">Home</a>
-        </li>
-        <li class="nav-item">
-          <a class="nav-link {% if request.resolver_match.url_name == 'about' %}active{% endif %}"
-             href="{% url 'about' %}">About</a>
-        </li>
-        <li class="nav-item">
-          <a class="nav-link {% if request.resolver_match.url_name == 'events' %}active{% endif %}"
-             href="{% url 'events' %}">Events</a>
-        </li>
-        <li class="nav-item">
-          <a class="nav-link {% if request.resolver_match.url_name == 'news' %}active{% endif %}"
-             href="{% url 'news' %}">News</a>
-        </li>
-        <li class="nav-item">
-          <a class="nav-link {% if request.resolver_match.url_name == 'sigs' %}active{% endif %}"
-             href="{% url 'sigs' %}">SIGs</a>
-        </li>
-        <li class="nav-item">
-          <a class="nav-link {% if request.resolver_match.app_name == 'gallery' %}active{% endif %}"
-             href="{% url 'gallery:index' %}">Gallery</a>
-        </li>
-        <li class="nav-item">
-          <a class="nav-link {% if request.resolver_match.app_name == 'profiles' %}active{% endif %}"
-             href="{% url 'profiles:home' %}">eProfiles</a>
-        </li>
-        <li class="nav-item">
-          <a class="nav-link {% if request.resolver_match.url_name == 'resource' %}active{% endif %}"
-             href="{% url 'resource' %}">Resources</a>
-        </li>
-        <li class="nav-item">
-          <a class="nav-link {% if request.resolver_match.app_name == 'journal' %}active{% endif %}"
-             href="{% url 'journal:home' %}">JELTAN</a>
-        </li>
-      </ul>
-
-      <!-- CTA buttons -->
-      <div class="nav-cta d-flex align-items-center gap-2">
-        {% if user.is_authenticated %}
-          {% if network_unread %}
-          <a href="{% url 'profiles:notifications' %}" class="btn-login" title="Notifications" aria-label="{{ network_unread }} unread notification{{ network_unread|pluralize }}">
-            <span class="material-icons" style="font-size:20px;" aria-hidden="true">notifications</span>
-            <span style="display:inline-flex; min-width:18px; height:18px; padding:0 5px; border-radius:999px; background:#C62828; color:#fff; font-size:.7rem; font-weight:700; align-items:center; justify-content:center;">{{ network_unread }}</span>
-          </a>
-          {% endif %}
-          <a href="{% url 'dash' %}" class="btn-login">
-            <span class="nav-avatar">{{ user.first_name|first|upper }}{{ user.last_name|first|upper }}</span>
-            Dashboard
-          </a>
-          <a href="{% url 'logout' %}" class="btn-join">Logout</a>
-        {% else %}
-          <a href="{% url 'login' %}"    class="btn-login">Login</a>
-          <a href="{% url 'register' %}" class="btn-join">Join Now</a>
-        {% endif %}
+    <nav class="sx-nav" aria-label="Main">
+      {% url 'about' as u %}<a class="sx-link{% if path == u %} is-on{% endif %}" href="{{ u }}" {% if path == u %}aria-current="page"{% endif %}>About</a>
+      {% url 'events' as u %}<a class="sx-link{% if path|slice:':8' == '/events/' %} is-on{% endif %}" href="{{ u }}">Events</a>
+      {% url 'news' as u %}<a class="sx-link{% if path|slice:':6' == '/news/' %} is-on{% endif %}" href="{{ u }}">News</a>
+      <a class="sx-link{% if request.resolver_match.app_name == 'profiles' %} is-on{% endif %}" href="{% url 'profiles:home' %}">eProfiles</a>
+      <a class="sx-link{% if request.resolver_match.app_name == 'journal' %} is-on{% endif %}" href="{% url 'journal:home' %}">JELTAN</a>
+      {% url 'resource' as u %}<a class="sx-link{% if path == u %} is-on{% endif %}" href="{{ u }}">Resources</a>
+      <div class="sx-drop">
+        <button type="button" class="sx-link" aria-expanded="false" aria-controls="sxMore" data-sx-toggle>
+          More <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="sx-menu" id="sxMore" hidden>
+          <a href="{% url 'sigs' %}"><b>Special Interest Groups</b><span>Join colleagues who share your focus</span></a>
+          <a href="{% url 'gallery:index' %}"><b>Gallery</b><span>Photos from ELTAN events</span></a>
+          <a href="{% url 'conference_list' %}"><b>Conferences</b><span>The annual national conference</span></a>
+          <a href="{% url 'newsletter_list' %}"><b>Newsletters</b><span>Past issues to download</span></a>
+          <a href="{% url 'member_search' %}"><b>Verify a member</b><span>Check an ELTAN membership</span></a>
+          <a href="{% url 'certificate_lookup' %}"><b>Conference certificates</b><span>Find and download yours</span></a>
+        </div>
       </div>
+    </nav>
 
-    </div><!-- /navbar-collapse -->
-  </div><!-- /container -->
-</nav>
+    <div class="sx-right">
+      {% if user.is_authenticated %}
+        <a class="sx-icon-btn" href="{% url 'profiles:notifications' %}" aria-label="{% if network_unread %}{{ network_unread }} unread notification{{ network_unread|pluralize }}{% else %}Notifications{% endif %}">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.27 21a2 2 0 0 0 3.46 0"/><path d="M3.26 15.33A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.67C19.41 13.96 18 12.5 18 8A6 6 0 0 0 6 8c0 4.5-1.41 5.96-2.74 7.33"/></svg>
+          {% if network_unread %}<span class="sx-dot">{% if network_unread > 9 %}9+{% else %}{{ network_unread }}{% endif %}</span>{% endif %}
+        </a>
+        <div class="sx-drop">
+          <button type="button" class="sx-me" aria-expanded="false" aria-controls="sxAccount" data-sx-toggle>
+            <span class="sx-avatar">{{ user.first_name|first|upper }}{{ user.last_name|first|upper }}</span>
+            <span class="sx-me-name">{{ user.first_name|default:"Account" }}</span>
+            <svg class="sx-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#78716c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div class="sx-menu sx-right-align" id="sxAccount" hidden>
+            <div class="sx-who"><b>{{ user.get_full_name|default:user.email }}</b><span>{{ user.email }}</span></div>
+            <a class="sx-row" href="{% url 'dash' %}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>Dashboard</a>
+            <a class="sx-row" href="{% url 'profiles:me' %}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>My eProfile</a>
+            <a class="sx-row sx-danger" href="{% url 'logout' %}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>Sign out</a>
+          </div>
+        </div>
+      {% else %}
+        <a class="sx-btn sx-btn-ghost sx-guest" href="{% url 'login' %}">Sign in</a>
+        <a class="sx-btn sx-btn-primary sx-guest" href="{% url 'register' %}">Join ELTAN</a>
+      {% endif %}
+      <button type="button" class="sx-icon-btn sx-burger" aria-expanded="false" aria-controls="sxSheet" aria-label="Open menu" data-sx-burger>
+        <svg data-open width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        <svg data-close width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="display:none"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="sx-sheet" id="sxSheet" hidden>
+    <nav class="sx-sheet-main" aria-label="Main">
+      <a href="{% url 'home' %}"{% if path == '/' %} class="is-on"{% endif %}>Home</a>
+      <a href="{% url 'about' %}">About</a>
+      <a href="{% url 'events' %}">Events</a>
+      <a href="{% url 'news' %}">News</a>
+      <a href="{% url 'profiles:home' %}"{% if request.resolver_match.app_name == 'profiles' %} class="is-on"{% endif %}>eProfiles</a>
+      <a href="{% url 'journal:home' %}"{% if request.resolver_match.app_name == 'journal' %} class="is-on"{% endif %}>JELTAN</a>
+      <a href="{% url 'resource' %}">Resources</a>
+    </nav>
+    <div class="sx-sheet-more">
+      <a href="{% url 'sigs' %}">Special Interest Groups</a>
+      <a href="{% url 'gallery:index' %}">Gallery</a>
+      <a href="{% url 'conference_list' %}">Conferences</a>
+      <a href="{% url 'newsletter_list' %}">Newsletters</a>
+      <a href="{% url 'member_search' %}">Verify a member</a>
+      <a href="{% url 'certificate_lookup' %}">Conference certificates</a>
+    </div>
+    {% if not user.is_authenticated %}
+    <div class="sx-sheet-cta">
+      <a class="sx-btn sx-btn-primary" href="{% url 'register' %}">Join ELTAN</a>
+      <a class="sx-btn sx-btn-ghost" href="{% url 'login' %}">Sign in</a>
+    </div>
+    {% endif %}
+  </div>
+</header>
 
 <script>
 (function () {
-  var nav = document.getElementById('mainNav');
-  window.addEventListener('scroll', function () {
-    nav.classList.toggle('scrolled', window.scrollY > 10);
-  }, { passive: true });
-})();
+  var header = document.getElementById('eltanHeader');
+  if (!header || header.dataset.ready) { return; }
+  header.dataset.ready = '1';
+
+  function onScroll() { header.classList.toggle('is-scrolled', window.scrollY > 8); }
+  onScroll();
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  function closeAll(except) {
+    header.querySelectorAll('[data-sx-toggle][aria-expanded="true"]').forEach(function (btn) {
+      if (btn === except) { return; }
+      btn.setAttribute('aria-expanded', 'false');
+      document.getElementById(btn.getAttribute('aria-controls')).hidden = true;
+    });
+  }
+  header.querySelectorAll('[data-sx-toggle]').forEach(function (btn) {
+    btn.addEventListener('click', function (event) {
+      event.stopPropagation();
+      var menu = document.getElementById(btn.getAttribute('aria-controls'));
+      var open = btn.getAttribute('aria-expanded') !== 'true';
+      closeAll(btn);
+      btn.setAttribute('aria-expanded', String(open));
+      menu.hidden = !open;
+    });
+  });
+  document.addEventListener('click', function (event) { if (!event.target.closest('#eltanHeader .sx-menu')) { closeAll(); } });
+
+  var burger = header.querySelector('[data-sx-burger]');
+  var sheet = document.getElementById('sxSheet');
+  function setSheet(open) {
+    sheet.hidden = !open;
+    burger.setAttribute('aria-expanded', String(open));
+    burger.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+    burger.querySelector('[data-open]').style.display = open ? 'none' : '';
+    burger.querySelector('[data-close]').style.display = open ? '' : 'none';
+    document.body.style.overflow = open ? 'hidden' : '';
+  }
+  burger.addEventListener('click', function () { setSheet(sheet.hidden); });
+
+  document.addEventListener('keydown', function (event) {
+    if (event.key !== 'Escape') { return; }
+    closeAll();
+    if (!sheet.hidden) { setSheet(false); burger.focus(); }
+  });
+  window.addEventListener('resize', function () { if (window.innerWidth >= 1024 && !sheet.hidden) { setSheet(false); } });
+}());
 </script>
+{% endwith %}
