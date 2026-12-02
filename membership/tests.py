@@ -255,14 +255,15 @@ class ConferenceCertificateTests(TestCase):
             reverse('verify_conference_certificate', args=[certificate.certificate_id])
         )
 
-        self.assertContains(response, 'Genuine certificate')
-        self.assertContains(response, 'Ngozi Okonkwo')
+        result = response.inertia['props']['result']
+        self.assertEqual(result['state'], 'valid')
+        self.assertEqual(result['name'], 'Ngozi Okonkwo')
 
     def test_verification_reports_an_unknown_id(self):
         response = self.client.get(
             reverse('verify_conference_certificate', args=['ELTAN-CERT-2026-FAKE01'])
         )
-        self.assertContains(response, 'No such certificate')
+        self.assertEqual(response.inertia['props']['result']['state'], 'missing')
 
     def test_verification_reports_a_revoked_certificate(self):
         certificate = self.member_registration.issue_certificate()
@@ -272,7 +273,7 @@ class ConferenceCertificateTests(TestCase):
         response = self.client.get(
             reverse('verify_conference_certificate', args=[certificate.certificate_id])
         )
-        self.assertContains(response, 'Certificate withdrawn')
+        self.assertEqual(response.inertia['props']['result']['state'], 'revoked')
 
     # -- Rendering ----------------------------------------------------------
 
@@ -469,15 +470,74 @@ class RegistrationDetailPageTests(TestCase):
         response = self.client.get(
             reverse('conference_registration_detail', args=[self.registration.pk]))
 
-        self.assertContains(response, 'page-header')
-        self.assertContains(response, 'card-modern')
-        self.assertContains(response, 'public-modern.css')
+        self.assertEqual(response.inertia['component'], 'Conferences/Registration')
 
     def test_it_shows_the_ticket_and_certificate(self):
         self.client.force_login(self.member)
         response = self.client.get(
             reverse('conference_registration_detail', args=[self.registration.pk]))
 
-        self.assertContains(response, 'ELTAN-2026-MEM001')
-        self.assertContains(response, 'Download Certificate')
-        self.assertContains(response, reverse('conference_certificate', args=[self.registration.pk]))
+        registration = response.inertia['props']['registration']
+        self.assertEqual(registration['ticket'], 'ELTAN-2026-MEM001')
+        self.assertEqual(registration['certificate'], 'ready')
+        self.assertEqual(registration['certificateUrl'], reverse('conference_certificate', args=[self.registration.pk]))
+
+
+class ConferencePagesTests(TestCase):
+    """The React conference pages, and the registration hand-off to payment."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.conference = EltanConference.objects.create(
+            title='16th Annual National Conference', theme='Voices', description='<p>Annual.</p>',
+            start_date=date(2099, 9, 1), end_date=date(2099, 9, 4), venue='Abeokuta',
+            registration_start=date(2000, 1, 1), registration_end=date(2099, 8, 25),
+            member_fee=Decimal('30000'), member_early_bird_fee=Decimal('25000'),
+            non_member_fee=Decimal('40000'), non_member_early_bird_fee=Decimal('35000'),
+            international_delegate_fee=Decimal('100'), virtual_attendee_fee=Decimal('10000'),
+        )
+        User = get_user_model()
+        cls.visitor = User.objects.create_user(
+            email='visitor@example.com', password='x', first_name='Ada', last_name='Obi', gender='Female')
+
+    def details(self, **extra):
+        return {'first_name': 'Ada', 'last_name': 'Obi', 'email': 'ada@example.com', 'phone': '0800', **extra}
+
+    def test_the_conference_page_and_list_render(self):
+        page = self.client.get(reverse('conference_detail', args=[self.conference.pk]))
+        self.assertEqual(page.inertia['component'], 'Conferences/Detail')
+        self.assertEqual(page.inertia['props']['fees']['member'], 30000.0)
+        listing = self.client.get(reverse('conference_list'))
+        self.assertEqual(listing.inertia['props']['active']['id'], self.conference.pk)
+
+    def test_registering_hands_off_to_payment_with_a_full_page_load(self):
+        response = self.client.post(
+            reverse('conference_register', args=[self.conference.pk]), self.details(), HTTP_X_INERTIA='true')
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response['X-Inertia-Location'],
+                         reverse('initiate_conference_registration', args=[self.conference.pk]))
+        self.assertEqual(self.client.session['registration_data']['registration_type'], 'non_member')
+
+    def test_only_a_subscribed_member_gets_the_member_rate(self):
+        # The registration type travels in the form, so the server has to check it.
+        self.client.force_login(self.visitor)
+        self.client.post(reverse('conference_register', args=[self.conference.pk]),
+                         self.details(registration_type='member'))
+        self.assertEqual(self.client.session['registration_data']['registration_type'], 'non_member')
+
+        self.visitor.is_subscribed = True
+        self.visitor.save(update_fields=['is_subscribed'])
+        self.client.post(reverse('conference_register', args=[self.conference.pk]), self.details())
+        self.assertEqual(self.client.session['registration_data']['registration_type'], 'member')
+
+    def test_virtual_and_international_choices_are_kept(self):
+        url = reverse('conference_register', args=[self.conference.pk])
+        page = self.client.get(url + '?type=virtual')
+        self.assertEqual(page.inertia['props']['registrationType'], 'virtual')
+        self.client.post(url, self.details(registration_type='non_member2'))
+        self.assertEqual(self.client.session['registration_data']['registration_type'], 'non_member2')
+
+    def test_the_sponsor_form_renders_with_the_chosen_level(self):
+        page = self.client.get(reverse('sponsor_application', args=[self.conference.pk]) + '?level=gold')
+        fields = {f['name']: f for f in page.inertia['props']['form']['fields']}
+        self.assertEqual(fields['level']['value'], 'gold')

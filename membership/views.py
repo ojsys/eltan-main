@@ -897,100 +897,112 @@ def subscribe_pending(request):
 
 
 ########################## Conference Views
+#
+# React pages (Conferences/*). The money stays on the server: the fee is worked
+# out in initiate_conference_registration from the registration type, which is
+# itself checked here against who is asking.
+
+def _conference_card(conference):
+    from frontend import serializers as ser
+    return {
+        'id': conference.pk, 'title': conference.title, 'theme': conference.theme,
+        'start': conference.start_date, 'end': conference.end_date, 'venue': conference.venue,
+        'image': ser.media_url(conference.image),
+        'open': conference.is_open_for_registration,
+        'url': reverse('conference_detail', args=[conference.pk]),
+    }
+
+
+def _conference_fees(conference):
+    money = lambda value: float(value) if value is not None else None
+    return {
+        'earlyBird': conference.is_early_bird_active,
+        'earlyBirdEnds': conference.early_bird_end,
+        'member': money(conference.member_fee),
+        'memberEarly': money(conference.member_early_bird_fee),
+        'nonMember': money(conference.non_member_fee),
+        'nonMemberEarly': money(conference.non_member_early_bird_fee),
+        'international': money(conference.international_delegate_fee),
+        'virtual': money(conference.virtual_attendee_fee),
+    }
+
+
+def _conference_contact(conference):
+    return {'name': conference.contact_name, 'email': conference.contact_email, 'phone': conference.contact_phone}
+
 
 def conference_list(request):
     """Public view for listing conferences"""
-    active_conference = EltanConference.objects.filter(
-        is_active=True,
-        end_date__gte=timezone.now().date()
-    ).first()
-    
-    past_conferences = EltanConference.objects.filter(
-        end_date__lt=timezone.now().date()
-    )[:5]
-    
-    context = {
-        'active_conference': active_conference,
-        'past_conferences': past_conferences,
-    }
-    return render(request, 'membership/conference_list.html', context)
+    from frontend.inertia import render_page
 
-def conference_detail(request, pk):
-    """Public view for conference details"""
-    conference = get_object_or_404(EltanConference, pk=pk)
-    is_registered = False
-    registration = None
-    
-    if request.user.is_authenticated:
-        registration = EltanConferenceRegistration.objects.filter(
-            conference=conference,
-            user=request.user
-        ).first()
-        is_registered = registration is not None
-    
-    context = {
-        'conference': conference,
-        'is_registered': is_registered,
-        'registration': registration,
-    }
-    return render(request, 'membership/conference_detail.html', context)
+    today = timezone.now().date()
+    active = EltanConference.objects.filter(is_active=True, end_date__gte=today).first()
+    past = EltanConference.objects.filter(end_date__lt=today).order_by('-start_date')[:12]
+    return render_page(request, 'Conferences/List', {
+        'active': _conference_card(active) if active else None,
+        'past': [_conference_card(c) for c in past],
+        'lookupUrl': reverse('certificate_lookup'),
+    }, title='Conferences', description='The ELTAN annual conference: dates, themes, registration and past conferences.')
 
+
+def _registration_type(request):
+    """Which fee applies. Only a subscribed member may take the member rate."""
+    is_member = request.user.is_authenticated and getattr(request.user, 'is_subscribed', False)
+    asked = request.POST.get('registration_type') or {
+        'international': 'non_member2', 'virtual': 'virtual',
+    }.get(request.GET.get('type'), '')
+    if asked in ('non_member2', 'virtual', 'non_member'):
+        return asked
+    return 'member' if is_member else 'non_member'
 
 
 def conference_register(request, pk):
+    from frontend.forms import form_schema
+    from frontend.inertia import location, render_page
+
     conference = get_object_or_404(EltanConference, pk=pk)
-    
-    # Determine default registration type
-    registration_type = 'non_member'
+    registration_type = _registration_type(request)
 
-    # Check if 'type' is passed in the URL (for international registrations)
-    if request.GET.get('type') == 'international':
-        registration_type = 'non_member2'  # Set as international
-    elif request.GET.get('type') == 'virtual':
-        registration_type = 'virtual'  # Flat-rate virtual attendee
-
-    # Adjust registration type if user is authenticated and subscribed.
-    # Virtual and international selections take priority and are not overridden.
-    if registration_type not in ('virtual', 'non_member2'):
-        if request.user.is_authenticated and hasattr(request.user, 'is_subscribed'):
-            if request.user.is_subscribed:
-                registration_type = 'member'
+    def prepared(form):
+        form.order_fields(['first_name', 'last_name', 'email', 'phone', 'is_presenting'])
+        for name in ('first_name', 'last_name', 'email', 'phone'):
+            form.fields[name].required = True
+        form.fields['is_presenting'].label = 'I will be presenting a paper'
+        form.fields['is_presenting'].help_text = (
+            'Your abstract or paper goes in separately, through the call for papers.'
+        )
+        return form
 
     if request.method == 'POST':
-        form = ConferenceRegistrationForm(request.POST)
+        form = prepared(ConferenceRegistrationForm(request.POST))
         if form.is_valid():
-            is_presenting = form.cleaned_data['is_presenting']
             email = form.cleaned_data.get('email') or ''
             first_name = form.cleaned_data.get('first_name') or ''
             last_name = form.cleaned_data.get('last_name') or ''
             phone = form.cleaned_data.get('phone') or ''
 
-            # Fall back to authenticated user's profile data for missing fields
+            # Fall back to the signed-in user's own details for anything left blank.
             if request.user.is_authenticated:
-                if not email:
-                    email = request.user.email
-                if not first_name:
-                    first_name = request.user.first_name
-                if not last_name:
-                    last_name = request.user.last_name
+                email = email or request.user.email
+                first_name = first_name or request.user.first_name
+                last_name = last_name or request.user.last_name
 
             if not email or '@' not in email:
                 messages.error(request, "A valid email address is required to proceed.")
-                return redirect('conference_register', pk=conference.pk)
+                return redirect(request.get_full_path())
 
-            # Store form data in session for use after payment
+            # Kept in the session for the payment hand-off that follows.
             request.session['registration_data'] = {
-                'is_presenting': is_presenting,
+                'is_presenting': form.cleaned_data['is_presenting'],
                 'email': email,
                 'first_name': first_name,
                 'last_name': last_name,
                 'phone': phone,
-                'registration_type': request.POST.get('registration_type', registration_type),
+                'registration_type': registration_type,
             }
             request.session.modified = True
-
-            # Redirect to payment initiation
-            return redirect('initiate_conference_registration', pk=conference.pk)
+            # A full page load: the next stop is Paystack.
+            return location(request, reverse('initiate_conference_registration', args=[conference.pk]))
     else:
         initial = {}
         if request.user.is_authenticated:
@@ -999,17 +1011,22 @@ def conference_register(request, pk):
                 'first_name': request.user.first_name,
                 'last_name': request.user.last_name,
             }
-        form = ConferenceRegistrationForm(initial=initial)
-
-    context = {
-        'conference': conference,
-        'form': form,
-        'registration_type': registration_type,
-        'is_early_bird': conference.is_early_bird_active
-    }
-    return render(request, 'membership/conference_register.html', context)
-
-
+        form = prepared(ConferenceRegistrationForm(initial=initial))
+    existing = None
+    if request.user.is_authenticated:
+        existing = EltanConferenceRegistration.objects.filter(
+            conference=conference, user=request.user, payment_status='completed',
+        ).first()
+    return render_page(request, 'Conferences/Register', {
+        'conference': _conference_card(conference),
+        'fees': _conference_fees(conference),
+        'contact': _conference_contact(conference),
+        'registrationType': registration_type,
+        'isMember': bool(request.user.is_authenticated and getattr(request.user, 'is_subscribed', False)),
+        'form': form_schema(form),
+        'action': request.get_full_path(),
+        'registeredUrl': reverse('conference_registration_detail', args=[existing.pk]) if existing else None,
+    }, title=f'Register: {conference.title}')
 
 
 def initiate_conference_registration(request, pk):
@@ -1819,13 +1836,26 @@ def resend_conference_ticket(request, pk):
 
 @login_required
 def registration_detail(request, pk):
-    """View for showing registration details and payment status"""
-    registration = get_object_or_404(EltanConferenceRegistration, pk=pk, user=request.user)
-    
-    context = {
-        'registration': registration,
-    }
-    return render(request, 'membership/registration_detail.html', context)
+    """One of the signed-in member's conference registrations."""
+    from frontend.inertia import render_page
+
+    r = get_object_or_404(EltanConferenceRegistration.objects.select_related('conference'), pk=pk, user=request.user)
+    certificate = getattr(r, 'certificate', None) if r.certificate_available else None
+    return render_page(request, 'Conferences/Registration', {
+        'conference': _conference_card(r.conference),
+        'registration': {
+            'paymentStatus': r.payment_status, 'presenting': r.is_presenting, 'ticket': r.ticket_id or '',
+            'registeredAt': r.registered_at, 'type': r.get_registration_type_display(),
+            'amount': float(r.amount_paid or 0), 'reference': r.paystack_ref or r.payment_reference or '',
+            'paperTitle': r.paper_title or '', 'paperAbstract': r.paper_abstract or '',
+            'proofUrl': r.payment_proof.url if r.payment_proof else None,
+            'certificate': 'ready' if r.certificate_available else ('unpaid' if r.payment_status != 'completed' else 'pending'),
+            'certificateName': r.participant_name if r.certificate_available else '',
+            'certificateId': certificate.certificate_id if certificate else '',
+            'certificateUrl': reverse('conference_certificate', args=[r.pk]) if r.certificate_available else None,
+        },
+        'backUrl': reverse('my_conferences'),
+    }, title=f'Registration: {r.conference.title}')
 
 
 
@@ -2108,8 +2138,18 @@ def certificate_lookup(request):
         'ticket_id': '',
     }
 
+    def page():
+        from frontend.inertia import render_page
+        return render_page(request, 'Conferences/CertificateLookup', {
+            'conferences': [c.title for c in conferences],
+            'email': context['email'],
+            'ticketId': context['ticket_id'],
+            'action': reverse('certificate_lookup'),
+            'conferencesUrl': reverse('my_conferences'),
+        }, title='Download your conference certificate')
+
     if request.method != 'POST':
-        return render(request, 'membership/certificate_lookup.html', context)
+        return page()
 
     email = (request.POST.get('email') or '').strip()
     ticket_id = (request.POST.get('ticket_id') or '').strip().upper()
@@ -2122,14 +2162,14 @@ def certificate_lookup(request):
             "Enter your ticket ID to download your certificate. If you no longer "
             "have it, enter your email address instead and we will send you a link.",
         )
-        return render(request, 'membership/certificate_lookup.html', context)
+        return page()
 
     if _lookup_throttled(request):
         messages.error(
             request,
             "Too many attempts. Please wait a few minutes and try again.",
         )
-        return render(request, 'membership/certificate_lookup.html', context)
+        return page()
 
     if ticket_id:
         # The ticket id is the credential. An email address, if one was typed as
@@ -2155,7 +2195,7 @@ def certificate_lookup(request):
                 "longer have it, enter your email address instead and leave the ticket "
                 "ID blank.",
             )
-            return render(request, 'membership/certificate_lookup.html', context)
+            return page()
         return _serve_certificate(request, registration, 'certificate_lookup')
 
     # No ticket id: email the links instead.
@@ -2170,7 +2210,7 @@ def certificate_lookup(request):
             "Certificates have not been released for any conference yet. They are "
             "published after the conference ends — please try again then.",
         )
-        return render(request, 'membership/certificate_lookup.html', context)
+        return page()
 
     registrations = list(_eligible_registrations_for_email(email))
     if registrations:
@@ -2234,10 +2274,20 @@ def verify_conference_certificate(request, certificate_id):
         .filter(certificate_id__iexact=(certificate_id or '').strip())
         .first()
     )
-    return render(request, 'membership/verify_conference_certificate.html', {
-        'certificate': certificate,
-        'certificate_id': certificate_id,
-    })
+    from frontend.inertia import render_page
+
+    if not certificate:
+        result = {'state': 'missing', 'id': certificate_id}
+    elif certificate.is_revoked:
+        result = {'state': 'revoked', 'id': certificate.certificate_id}
+    elif not certificate.is_valid:
+        result = {'state': 'unconfirmed', 'id': certificate.certificate_id}
+    else:
+        c = certificate.conference
+        result = {'state': 'valid', 'id': certificate.certificate_id, 'name': certificate.participant_name,
+                  'conference': c.title, 'start': c.start_date, 'end': c.end_date, 'venue': c.venue,
+                  'issuedAt': certificate.issued_at, 'url': reverse('conference_detail', args=[c.pk])}
+    return render_page(request, 'Conferences/Verify', {'result': result}, title='Verify a conference certificate', noindex=True)
 
 
 @login_required
@@ -2254,75 +2304,97 @@ def user_conferences(request):
 ###### Conference Page
 
 def conference_page(request, pk):
-    # Be resilient if DB migrations for new fields aren't applied yet
-    try:
-        conference = get_object_or_404(EltanConference, pk=pk)
-        sub_themes = getattr(conference, 'sub_themes', None)
-        cfp_guidelines = getattr(conference, 'cfp_guidelines', None)
-        sponsor_packages = getattr(conference, 'sponsor_packages', None)
-        contact_name = getattr(conference, 'contact_name', '')
-        contact_email = getattr(conference, 'contact_email', '')
-        contact_phone = getattr(conference, 'contact_phone', '')
-        abstract_form_link = getattr(conference, 'abstract_form_link', None)
-        loc_members = getattr(conference, 'loc_members', None)
-        loc_qs = loc_members.all() if loc_members is not None else []
-    except DBOperationalError:
-        # Fallback: load only legacy fields to avoid "no such column" errors
-        conference = EltanConference.objects.only(
-            'id', 'title', 'theme', 'image', 'start_date', 'end_date', 'venue',
-            'member_fee', 'member_early_bird_fee', 'non_member_fee',
-            'non_member_early_bird_fee', 'international_delegate_fee',
-            'registration_start', 'registration_end', 'early_bird_end', 'is_active', 'description'
-        ).get(pk=pk)
-        sub_themes = None
-        cfp_guidelines = None
-        sponsor_packages = None
-        contact_name = ''
-        contact_email = ''
-        contact_phone = ''
-        abstract_form_link = None
-        loc_qs = []
+    from frontend import serializers as ser
+    from frontend.inertia import render_page
+    from .models import ConferenceAccommodation, ConferenceDocument, SponsorshipPackage
 
-    from .models import ConferenceDocument, SponsorshipPackage, ConferenceAccommodation
-    context = {
-        'conference': conference,
-        'speakers': conference.speakers.all() if hasattr(conference, 'speakers') else [],
-        'sponsors': conference.sponsors.all() if hasattr(conference, 'sponsors') else [],
-        'schedule': conference.schedule.all() if hasattr(conference, 'schedule') else [],
-        'abstract_form_link': abstract_form_link or 'https://forms.gle/26eaEr4b1Zm7C9pb6',
-        'loc_members': loc_qs,
-        'accommodations': ConferenceAccommodation.objects.filter(conference=conference).order_by('order', 'name'),
-        'documents': ConferenceDocument.objects.filter(conference=conference, is_public=True).order_by('-uploaded_at'),
-        'sub_themes': sub_themes,
-        'cfp_guidelines': cfp_guidelines,
-        'sponsor_packages': SponsorshipPackage.objects.filter(conference=conference).order_by('order'),
-        'contact_name': contact_name,
-        'contact_email': contact_email,
-        'contact_phone': contact_phone,
-    }
-    return render(request, 'membership/conference_detail_modern.html', context)
+    conference = get_object_or_404(EltanConference, pk=pk)
+    registration = None
+    if request.user.is_authenticated:
+        registration = EltanConferenceRegistration.objects.filter(
+            conference=conference, user=request.user,
+        ).first()
+    register = reverse('conference_register', args=[conference.pk])
+    sponsor = reverse('sponsor_application', args=[conference.pk])
+    return render_page(request, 'Conferences/Detail', {
+        'conference': {
+            **_conference_card(conference),
+            'description': conference.description or '',
+            'subThemes': conference.sub_themes or '',
+            'cfp': conference.cfp_guidelines or '',
+            'abstractUrl': conference.abstract_form_link or '',
+            'registrationStart': conference.registration_start,
+            'registrationEnd': conference.registration_end,
+            'certificatesReleased': conference.certificates_released,
+        },
+        'fees': _conference_fees(conference),
+        'contact': _conference_contact(conference),
+        'registration': {
+            'paid': registration.payment_status == 'completed',
+            'url': reverse('conference_registration_detail', args=[registration.pk]),
+        } if registration else None,
+        'speakers': [{
+            'name': s.name, 'title': s.title, 'talk': s.presentation_title, 'image': ser.media_url(s.image),
+        } for s in conference.speakers.all()],
+        'schedule': [{
+            'date': item.date, 'start': item.start_time.strftime('%H:%M'), 'end': item.end_time.strftime('%H:%M'),
+            'title': item.session_title, 'location': item.location, 'description': item.description,
+            'speaker': item.speaker.name if item.speaker_id else '',
+        } for item in conference.schedule.select_related('speaker').order_by('date', 'start_time')],
+        'packages': [{
+            'tier': p.tier, 'label': p.tier_label, 'price': p.price_range, 'benefits': p.benefits_list(),
+            'featured': p.is_featured, 'cta': p.cta_label or ('Express interest' if p.tier in ('inkind', 'custom') else f'Become a {p.tier_label}'),
+            'url': f'{sponsor}?level={p.tier}',
+        } for p in SponsorshipPackage.objects.filter(conference=conference).order_by('order')],
+        'partners': [{
+            'name': sp.company_name, 'level': sp.get_level_display(), 'logo': ser.media_url(sp.logo), 'website': sp.website,
+        } for sp in conference.sponsors.filter(is_approved=True)],
+        'loc': [{
+            'name': m.name, 'role': m.role, 'organization': m.organization, 'email': m.email, 'image': ser.media_url(m.image),
+        } for m in conference.loc_members.all()],
+        'accommodations': [{
+            'name': a.name, 'address': a.address, 'distance': a.distance_from_venue, 'price': a.price_range,
+            'rooms': a.room_types, 'deadline': a.booking_deadline, 'notes': a.notes, 'phone': a.contact_phone,
+            'email': a.contact_email, 'website': a.website, 'recommended': a.is_recommended, 'image': ser.media_url(a.image),
+        } for a in ConferenceAccommodation.objects.filter(conference=conference).order_by('order', 'name')],
+        'documents': [{'title': d.title, 'url': ser.media_url(d.document)}
+                      for d in ConferenceDocument.objects.filter(conference=conference, is_public=True).order_by('-uploaded_at')],
+        'urls': {
+            'member': f'{register}?type=member', 'nonMember': f'{register}?type=non-member',
+            'international': f'{register}?type=international', 'virtual': f'{register}?type=virtual',
+            'sponsor': sponsor, 'certificates': reverse('certificate_lookup'),
+        },
+    }, title=conference.title, description=f'{conference.theme} · {conference.venue}',
+        image=ser.media_url(conference.image))
 
 
 def sponsor_application(request, pk):
-    conference = get_object_or_404(EltanConference, pk=pk)
+    from frontend.forms import form_schema
+    from frontend.inertia import render_page
 
+    conference = get_object_or_404(EltanConference, pk=pk)
     if request.method == 'POST':
         form = SponsorApplicationForm(request.POST, request.FILES)
         if form.is_valid():
             sponsor = form.save(commit=False)
             sponsor.conference = conference
             sponsor.save()
-            messages.success(request, 'Your sponsorship application has been submitted successfully.')
+            messages.success(request, 'Your sponsorship application has been submitted. We will be in touch within 2 business days.')
             return redirect('conference_detail', pk=pk)
     else:
         level = request.GET.get('level', '')
-        initial = {'level': level} if level else {}
-        form = SponsorApplicationForm(initial=initial)
+        form = SponsorApplicationForm(initial={'level': level} if level else {})
 
-    return render(request, 'membership/sponsor_form.html', {
-        'form': form,
-        'conference': conference,
-    })
+    form.order_fields(['company_name', 'website', 'contact_name', 'contact_phone', 'contact_email', 'level', 'logo'])
+    from .models import SponsorshipPackage
+    return render_page(request, 'Conferences/Sponsor', {
+        'conference': _conference_card(conference),
+        'contact': _conference_contact(conference),
+        'packages': [{'tier': p.tier, 'label': p.tier_label, 'price': p.price_range}
+                     for p in SponsorshipPackage.objects.filter(conference=conference).order_by('order')],
+        'form': form_schema(form),
+        'action': reverse('sponsor_application', args=[conference.pk]),
+    }, title=f'Sponsor {conference.title}')
 
 
 #-------- End of conference components ------------------------
