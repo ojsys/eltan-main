@@ -61,6 +61,7 @@ STATE_LABELS = dict(STATE_CHOICES)
 RESERVED_USERNAMES = {
     'me', 'edit', 'feed', 'connections', 'notifications', 'report', 'search', 'settings', 'privacy',
     'updates', 'admin', 'api', 'new', 'directory', 'eltan', 'staff', 'support', 'help',
+    'posts', 'comments', 'home',
 }
 USERNAME_PATTERN = re.compile(r'^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$')
 
@@ -90,6 +91,7 @@ class NetworkSettings(models.Model):
     daily_connection_requests = models.PositiveIntegerField(default=30)
     daily_updates = models.PositiveIntegerField(default=10)
     daily_reports = models.PositiveIntegerField(default=10)
+    daily_comments = models.PositiveIntegerField(default=60)
 
     class Meta:
         verbose_name = 'Network settings'
@@ -380,6 +382,14 @@ class Update(models.Model):
     def __str__(self):
         return f'{self.author}: {self.text[:60]}'
 
+    def get_absolute_url(self):
+        return reverse('profiles:post', args=[self.pk])
+
+    @property
+    def link_domain(self):
+        from urllib.parse import urlsplit
+        return urlsplit(self.link).netloc.removeprefix('www.') if self.link else ''
+
     @classmethod
     def shown(cls):
         """Updates anyone may be shown: approved, not hidden, from a visible profile."""
@@ -389,8 +399,59 @@ class Update(models.Model):
         )
 
 
+class Reaction(models.Model):
+    """One member's reaction to a post (PR-9). One per member per post; changing it replaces it."""
+
+    LIKE = 'like'
+    CELEBRATE = 'celebrate'
+    INSIGHTFUL = 'insightful'
+    SUPPORT = 'support'
+    KIND_CHOICES = [
+        (LIKE, 'Like'),
+        (CELEBRATE, 'Celebrate'),
+        (INSIGHTFUL, 'Insightful'),
+        (SUPPORT, 'Support'),
+    ]
+    ICONS = {LIKE: 'thumb_up', CELEBRATE: 'celebration', INSIGHTFUL: 'lightbulb', SUPPORT: 'volunteer_activism'}
+
+    update = models.ForeignKey(Update, on_delete=models.CASCADE, related_name='reactions')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='post_reactions')
+    kind = models.CharField(max_length=12, choices=KIND_CHOICES, default=LIKE)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['update', 'user'], name='one_reaction_per_member')]
+
+    def __str__(self):
+        return f'{self.user} {self.kind} {self.update_id}'
+
+
+class Comment(models.Model):
+    """A comment on a post (PR-9). Reported and hidden like posts."""
+
+    update = models.ForeignKey(Update, on_delete=models.CASCADE, related_name='comments')
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='post_comments')
+    text = models.TextField(max_length=1000)
+    is_hidden = models.BooleanField(default=False, help_text='Hidden by an admin.')
+    hidden_reason = models.CharField(max_length=300, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at']
+
+    def __str__(self):
+        return f'{self.author}: {self.text[:60]}'
+
+    @classmethod
+    def shown(cls):
+        return cls.objects.filter(
+            is_hidden=False, author__is_active=True,
+            author__profile__is_published=True, author__profile__is_suspended=False,
+        )
+
+
 class Report(models.Model):
-    """A member flagging a profile or an update for an admin to look at."""
+    """A member flagging a profile, a post or a comment for an admin to look at."""
 
     SPAM = 'spam'
     HARASSMENT = 'harassment'
@@ -416,6 +477,7 @@ class Report(models.Model):
     )
     profile = models.ForeignKey(Profile, on_delete=models.CASCADE, null=True, blank=True, related_name='reports')
     update = models.ForeignKey(Update, on_delete=models.CASCADE, null=True, blank=True, related_name='reports')
+    comment = models.ForeignKey(Comment, on_delete=models.CASCADE, null=True, blank=True, related_name='reports')
     reason = models.CharField(max_length=20, choices=REASON_CHOICES)
     details = models.TextField(max_length=1000, blank=True)
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=OPEN, db_index=True)
@@ -430,8 +492,9 @@ class Report(models.Model):
         ordering = ['-created_at']
         constraints = [
             models.CheckConstraint(
-                check=models.Q(profile__isnull=False, update__isnull=True)
-                | models.Q(profile__isnull=True, update__isnull=False),
+                check=models.Q(profile__isnull=False, update__isnull=True, comment__isnull=True)
+                | models.Q(profile__isnull=True, update__isnull=False, comment__isnull=True)
+                | models.Q(profile__isnull=True, update__isnull=True, comment__isnull=False),
                 name='report_has_one_target',
             ),
         ]
@@ -441,22 +504,27 @@ class Report(models.Model):
 
     @property
     def target(self):
-        return self.profile or self.update
+        return self.profile or self.update or self.comment
 
     @property
     def target_profile(self):
         """The profile responsible: the one reported, or the update's author's."""
         if self.profile_id:
             return self.profile
-        return getattr(self.update.author, 'profile', None)
+        author = self.update.author if self.update_id else self.comment.author
+        return getattr(author, 'profile', None)
 
 
 class Notification(models.Model):
     CONNECTION_REQUEST = 'connection_request'
     CONNECTION_ACCEPTED = 'connection_accepted'
+    REACTION = 'reaction'
+    COMMENT = 'comment'
     KIND_CHOICES = [
         (CONNECTION_REQUEST, 'Connection request'),
         (CONNECTION_ACCEPTED, 'Connection accepted'),
+        (REACTION, 'Reaction to your post'),
+        (COMMENT, 'Comment on your post'),
     ]
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='notifications')

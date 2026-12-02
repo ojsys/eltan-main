@@ -44,7 +44,7 @@
             <a href="{{ p.get_absolute_url }}" class="pr-mini">{% include 'profiles/_avatar.html' with profile=p %}<span><strong>{{ p.full_name }}</strong>{% if p.headline %}<small>{{ p.headline|truncatechars:60 }}</small>{% endif %}</span></a>
             <form method="post" action="{% url 'profiles:disconnect' p.username %}" onsubmit="return window.confirm('Remove this connection?');">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="btn-modern btn-outline-modern" type="submit" style="font-size:.8rem;">Remove</button></form>
         </div>
-        {% empty %}<p style="margin:0; color:#757575;">No connections yet. Find colleagues in the member directory.</p>{% endfor %}
+        {% empty %}<p style="margin:0; color:#757575;">No connections yet. Find colleagues in eProfiles.</p>{% endfor %}
     </div></div>
 
     {% if outgoing %}

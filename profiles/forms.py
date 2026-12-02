@@ -30,6 +30,31 @@ VISIBILITY_FIELDS = [
 ]
 
 
+VISIBILITY_GROUPS = [
+    ('About you', 'person', ['institution', 'state', 'bio', 'teaching', 'specializations']),
+    ('Career', 'work', ['experience', 'qualifications', 'certificates']),
+    ('Network', 'group', ['connections', 'updates']),
+    ('Contact details', 'contact_mail', ['email', 'phone']),
+]
+
+PLACEHOLDERS = {
+    'headline': 'e.g. English teacher · Phonics and early literacy',
+    'institution': 'e.g. Government Secondary School, Kaduna',
+    'bio': 'Who you teach, what you care about, what you are working on…',
+    'specializations': 'Literature, Phonics, ESP, Assessment',
+    'phone': '080…',
+    'title': 'e.g. English teacher',
+    'organization': 'School, college or university',
+    'description': 'What you did, in a sentence or two (optional)',
+}
+
+
+def _placeholders(form):
+    for name, text in PLACEHOLDERS.items():
+        if name in form.fields:
+            form.fields[name].widget.attrs.setdefault('placeholder', text)
+
+
 def check_image(upload):
     """Type and size, before anything is stored (NFR: uploads checked for type and size)."""
     if not upload or not hasattr(upload, 'size'):
@@ -70,6 +95,10 @@ class ProfileForm(forms.ModelForm):
             self.initial['teaching_levels'] = self.instance.teaching_level_list
         for name, label in VISIBILITY_FIELDS:
             self.fields[name].label = label
+        _placeholders(self)
+        # clean_username explains the rule in plain words; Django's slug check
+        # would otherwise answer first with "Enter a valid 'slug'…".
+        self.fields['username'].validators = []
 
     def clean_username(self):
         value = (self.cleaned_data.get('username') or '').strip().lower()
@@ -95,8 +124,22 @@ class ProfileForm(forms.ModelForm):
     def visibility_fields(self):
         return [self[name] for name, _ in VISIBILITY_FIELDS]
 
+    @property
+    def visibility_groups(self):
+        """The privacy settings in the groups the edit page shows them in."""
+        return [
+            (title, icon, [self[f'{name}_visibility'] for name in names])
+            for title, icon, names in VISIBILITY_GROUPS
+        ]
+
 
 class QualificationForm(forms.ModelForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['title'].widget.attrs['placeholder'] = 'e.g. B.A. (Ed) English, PGDE, CELTA'
+        self.fields['organization'].widget.attrs['placeholder'] = 'University or awarding body'
+        _placeholders(self)
+
     class Meta:
         model = Qualification
         fields = ['title', 'organization', 'start_year', 'end_year', 'description']
@@ -111,6 +154,10 @@ class QualificationForm(forms.ModelForm):
 
 
 class ExperienceForm(forms.ModelForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        _placeholders(self)
+
     class Meta:
         model = Experience
         fields = ['title', 'organization', 'start_year', 'end_year', 'description']

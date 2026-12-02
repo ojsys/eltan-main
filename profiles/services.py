@@ -7,6 +7,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.db import IntegrityError, transaction
+from django.db.models import Case, Count, Q, Value, When
 from django.template.loader import render_to_string
 from django.utils import timezone
 from PIL import Image, ImageOps
@@ -21,7 +22,11 @@ from .models import (
     Connection,
     NetworkSettings,
     Notification,
+    MEMBERS,
+    PUBLIC,
+    Comment,
     Profile,
+    Reaction,
     Report,
     Update,
 )
@@ -203,26 +208,169 @@ def post_update(author, text, image=None, link=''):
     return update
 
 
-def feed_for(user):
-    """The member's own updates and their connections'."""
-    authors = Connection.connected_user_ids(user) | {user.pk}
-    return Update.shown().filter(author_id__in=authors).select_related('author__profile')
+FEED_ALL = 'all'
+FEED_NETWORK = 'network'
+
+
+def visible_updates(viewer):
+    """Every post this viewer may read, honouring each author's "Updates" setting.
+
+    Public posts reach everyone, members-only posts reach current members and
+    staff, and "Only me" posts reach nobody but their author.
+    """
+    allowed = [PUBLIC]
+    if viewer_level(viewer) >= VIEWER_MEMBER:
+        allowed.append(MEMBERS)
+    shown = Update.shown()
+    query = Q(author__profile__updates_visibility__in=allowed)
+    if viewer.is_authenticated:
+        query |= Q(author=viewer)
+    return shown.filter(query)
+
+
+def feed_for(user, scope=FEED_ALL):
+    """The feed: everyone's posts this member may see, or only their network's."""
+    updates = visible_updates(user)
+    if scope == FEED_NETWORK:
+        updates = updates.filter(author_id__in=Connection.connected_user_ids(user) | {user.pk})
+    return updates.select_related('author__profile')
+
+
+def can_read(viewer, update):
+    return visible_updates(viewer).filter(pk=update.pk).exists()
+
+
+# --- reactions and comments (PR-9) ------------------------------------------------
+
+def react(user, update, kind):
+    """Set, change or (with kind=None, or the same kind again) remove a reaction.
+
+    Returns the member's reaction kind afterwards, or None.
+    """
+    _active_profile(user, 'react')
+    if not can_read(user, update):
+        raise NetworkError('This post is not available.')
+    existing = Reaction.objects.filter(update=update, user=user).first()
+    if existing and (kind is None or kind == existing.kind):
+        existing.delete()
+        return None
+    if kind not in dict(Reaction.KIND_CHOICES):
+        raise NetworkError('Unknown reaction.')
+    if existing:
+        existing.kind = kind
+        existing.save(update_fields=['kind'])
+        return kind
+    try:
+        with transaction.atomic():
+            Reaction.objects.create(update=update, user=user, kind=kind)
+    except IntegrityError:          # a double click
+        Reaction.objects.filter(update=update, user=user).update(kind=kind)
+        return kind
+    if update.author_id != user.pk:
+        notify(update.author, Notification.REACTION, user,
+               f'{_name(user)} reacted to your post', update.get_absolute_url())
+    return kind
+
+
+def add_comment(user, update, text):
+    _active_profile(user, 'comment')
+    if not can_read(user, update):
+        raise NetworkError('This post is not available.')
+    text = (text or '').strip()
+    if not text:
+        raise NetworkError('Write a comment first.')
+    if len(text) > 1000:
+        raise NetworkError('Comments can be up to 1,000 characters.')
+    limits = NetworkSettings.load()
+    _within_daily_limit(Comment.objects.filter(author=user), limits.daily_comments, 'comments')
+    comment = Comment.objects.create(update=update, author=user, text=text)
+    if update.author_id != user.pk:
+        notify(update.author, Notification.COMMENT, user,
+               f'{_name(user)} commented on your post', update.get_absolute_url() + f'#comment-{comment.pk}')
+    return comment
+
+
+def delete_comment(user, comment):
+    """The commenter, or the post's author, may remove a comment."""
+    if user.pk not in (comment.author_id, comment.update.author_id):
+        raise NetworkError('You can only delete your own comments, or comments on your posts.')
+    comment.delete()
+
+
+REACTION_ORDER = [kind for kind, _ in Reaction.KIND_CHOICES]
+
+
+def decorate(updates, viewer, comments_per_post=2):
+    """Attach what a post card shows: reaction tally, the viewer's reaction, comments.
+
+    Three queries for a whole page of posts rather than three per post.
+    """
+    updates = list(updates)
+    ids = [u.pk for u in updates]
+    if not ids:
+        return updates
+    tallies = {}
+    for row in Reaction.objects.filter(update_id__in=ids).values('update_id', 'kind').annotate(n=Count('pk')):
+        tallies.setdefault(row['update_id'], {})[row['kind']] = row['n']
+    mine = {}
+    if viewer.is_authenticated:
+        mine = dict(Reaction.objects.filter(update_id__in=ids, user=viewer).values_list('update_id', 'kind'))
+    comments = {}
+    for comment in Comment.shown().filter(update_id__in=ids).select_related('author__profile'):
+        comments.setdefault(comment.update_id, []).append(comment)
+    for update in updates:
+        tally = tallies.get(update.pk, {})
+        update.reaction_total = sum(tally.values())
+        update.reaction_kinds = [
+            (kind, Reaction.ICONS[kind]) for kind in sorted(tally, key=lambda k: (-tally[k], REACTION_ORDER.index(k)))
+        ][:3]
+        update.my_reaction = mine.get(update.pk)
+        update.my_reaction_label = dict(Reaction.KIND_CHOICES).get(update.my_reaction, 'Like')
+        update.my_reaction_icon = Reaction.ICONS.get(update.my_reaction, 'thumb_up')
+        thread = comments.get(update.pk, [])
+        update.comment_total = len(thread)
+        update.recent_comments = thread if comments_per_post is None else thread[-comments_per_post:]
+        update.visibility = update.author.profile.updates_visibility
+    return updates
+
+
+def people_you_may_know(user, limit=4):
+    """Published members not yet connected, closest first: same institution, state, levels."""
+    mine = Profile.objects.filter(user=user).first()
+    exclude = Connection.objects.filter(Q(requester=user) | Q(recipient=user))
+    excluded_ids = set(exclude.values_list('requester_id', flat=True)) | set(exclude.values_list('recipient_id', flat=True)) | {user.pk}
+    candidates = Profile.objects.filter(is_published=True, is_suspended=False, user__is_active=True).exclude(
+        user_id__in=excluded_ids,
+    ).select_related('user')
+    if mine is None:
+        return list(candidates.order_by('-updated_at')[:limit])
+    score = Value(0)
+    if mine.institution:
+        score = score + Case(When(institution__iexact=mine.institution, then=3), default=0)
+    if mine.state:
+        score = score + Case(When(state=mine.state, then=2), default=0)
+    for level in mine.teaching_level_list[:3]:
+        score = score + Case(When(teaching_levels__contains=level, then=1), default=0)
+    return list(candidates.annotate(score=score).order_by('-score', '-photo', '-updated_at')[:limit])
 
 
 # --- reports (PR-11) -------------------------------------------------------------
 
-def report(reporter, *, reason, details='', profile=None, update=None):
+def report(reporter, *, reason, details='', profile=None, update=None, comment=None):
     limits = NetworkSettings.load()
     _within_daily_limit(Report.objects.filter(reporter=reporter), limits.daily_reports, 'reports')
     if profile is not None and profile.user_id == reporter.pk:
         raise NetworkError('You cannot report your own profile.')
     if update is not None and update.author_id == reporter.pk:
-        raise NetworkError('You cannot report your own update.')
+        raise NetworkError('You cannot report your own post.')
+    if comment is not None and comment.author_id == reporter.pk:
+        raise NetworkError('You cannot report your own comment.')
     already = Report.objects.filter(
-        reporter=reporter, profile=profile, update=update, status=Report.OPEN,
+        reporter=reporter, profile=profile, update=update, comment=comment, status=Report.OPEN,
     ).first()
     return already or Report.objects.create(
-        reporter=reporter, profile=profile, update=update, reason=reason, details=(details or '').strip(),
+        reporter=reporter, profile=profile, update=update, comment=comment,
+        reason=reason, details=(details or '').strip(),
     )
 
 

@@ -1,51 +1,162 @@
 {% extends 'base.html' %}
+{% load static %}
 
-{% block title %}Updates | ELTAN{% endblock %}
-{% block extra_css %}<meta name="robots" content="noindex">{% include 'profiles/_styles.html' %}{% endblock %}
+{% block title %}eProfiles feed | ELTAN{% endblock %}
+{% block extra_css %}<meta name="robots" content="noindex">
+{% include 'profiles/_styles.html' %}
+{% include 'profiles/_eprofile_styles.html' %}
+{% include 'profiles/_feed_styles.html' %}
+{% endblock %}
 
 {% block content %}
-<section class="page-header">
-    <div class="container">
-        <p class="subtitle">Network</p>
-        <h1>Updates</h1>
-        <p class="description">Ideas, achievements and resources from you and your connections</p>
-    </div>
-</section>
+<div class="ep fp">
+<div class="fp-layout">
 
-<section class="content-container">
-<div class="pr-wrap pr-stack" style="max-width:720px;">
-    {% if messages %}{% for message in messages %}
-        <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %}">{{ message }}</div>
-    {% endfor %}{% endif %}
+    {# ------------------------------------------------------------ left: me #}
+    <aside class="fp-left" aria-label="Your eProfile">
+        <section class="ep-card fp-me">
+            {% if my_profile %}
+            <div class="fp-me-cover" {% if my_profile.cover %}style="background-image:url('{{ my_profile.cover.url }}');"{% endif %}></div>
+            <a href="{{ my_profile.get_absolute_url }}" class="fp-me-av">{% include 'profiles/_avatar.html' with profile=my_profile %}</a>
+            <a href="{{ my_profile.get_absolute_url }}" class="fp-me-name">{{ my_profile.full_name }}</a>
+            <p class="fp-me-headline">{{ my_profile.headline|default:"Add a headline so colleagues know what you do" }}</p>
+            {% if my_profile.institution %}<p class="fp-me-inst"><span class="material-icons" aria-hidden="true">school</span>{{ my_profile.institution }}</p>{% endif %}
+            <div class="fp-me-stats">
+                <a href="{% url 'profiles:connections' %}"><span>Connections</span><strong>{{ connection_count }}</strong></a>
+                {% if pending_requests %}<a href="{% url 'profiles:connections' %}"><span>Requests waiting</span><strong class="fp-accent">{{ pending_requests }}</strong></a>{% endif %}
+                {% if completeness < 100 %}<a href="{% url 'profiles:edit' %}"><span>Profile strength</span><strong>{{ completeness }}%</strong></a>{% endif %}
+            </div>
+            {% if not my_profile.is_published %}
+            <div class="fp-me-cta"><a href="{{ my_profile.get_absolute_url }}" class="ep-btn ep-btn-primary ep-btn-sm" style="width:100%; justify-content:center;">Publish my eProfile</a></div>
+            {% endif %}
+            {% endif %}
+        </section>
+        <nav class="ep-card fp-shortcuts ep-links" aria-label="eProfiles">
+            <a href="{% url 'profiles:directory' %}"><span class="material-icons" aria-hidden="true">travel_explore</span>Find colleagues<span class="material-icons ep-chev" aria-hidden="true">chevron_right</span></a>
+            <a href="{% url 'profiles:connections' %}"><span class="material-icons" aria-hidden="true">group</span>My network<span class="material-icons ep-chev" aria-hidden="true">chevron_right</span></a>
+            <a href="{% url 'profiles:notifications' %}"><span class="material-icons" aria-hidden="true">notifications_none</span>Notifications{% if network_unread %}<span class="pr-badge" style="margin-left:.4rem;">{{ network_unread }}</span>{% endif %}<span class="material-icons ep-chev" aria-hidden="true">chevron_right</span></a>
+            <a href="{% url 'events' %}"><span class="material-icons" aria-hidden="true">event</span>Events<span class="material-icons ep-chev" aria-hidden="true">chevron_right</span></a>
+        </nav>
+    </aside>
 
-    {% if my_profile and my_profile.is_published and not my_profile.is_suspended %}
-    <form method="post" enctype="multipart/form-data" class="card-modern" novalidate><div class="card-body">
-        {% csrf_token %}
-        <div class="pr-field"><label for="{{ form.text.id_for_label }}">{{ form.text.label }}</label>{{ form.text }}{{ form.text.errors }}</div>
-        <div class="pr-row">
-            <div class="pr-field"><label for="{{ form.image.id_for_label }}">Image <span style="color:#888; font-weight:400;">(optional)</span></label>{{ form.image }}{{ form.image.errors }}</div>
-            <div class="pr-field"><label for="{{ form.link.id_for_label }}">Link <span style="color:#888; font-weight:400;">(optional)</span></label>{{ form.link }}{{ form.link.errors }}</div>
+    {# ------------------------------------------------------------ centre: the feed #}
+    <main class="fp-main">
+        {% if messages %}{% for message in messages %}
+            <div class="ep-flash{% if message.tags == 'error' %} error{% endif %}" role="status">{{ message }}</div>
+        {% endfor %}{% endif %}
+
+        {% if my_profile and my_profile.is_published and not my_profile.is_suspended %}
+        <details class="ep-card fp-composer" data-fp-composer {% if form.errors %}open{% endif %}>
+            <summary>
+                <span class="fp-av">{% include 'profiles/_avatar.html' with profile=my_profile %}</span>
+                <span class="fp-start">Start a post, {{ my_profile.user.first_name|default:"colleague" }}</span>
+            </summary>
+            <form method="post" enctype="multipart/form-data" action="{% url 'profiles:home' %}" novalidate class="fp-compose-form" data-fp-compose>
+                {% csrf_token %}
+                <label class="ep-vh" for="{{ form.text.id_for_label }}">What do you want to share?</label>
+                <textarea name="{{ form.text.html_name }}" id="{{ form.text.id_for_label }}" rows="4" maxlength="2000" placeholder="Share an idea, a classroom win, a resource or a question for colleagues…">{{ form.text.value|default:"" }}</textarea>
+                {% for error in form.text.errors %}<p class="ep-error">{{ error }}</p>{% endfor %}
+                <div class="fp-compose-preview" data-fp-image-preview hidden><img alt="Preview of the image you are attaching"><button type="button" aria-label="Remove image" data-fp-image-clear><span class="material-icons" aria-hidden="true">close</span></button></div>
+                {% for error in form.image.errors %}<p class="ep-error">{{ error }}</p>{% endfor %}
+                <div class="fp-compose-link" data-fp-link-row {% if not form.link.value and not form.link.errors %}hidden{% endif %}>
+                    <span class="material-icons" aria-hidden="true">link</span>
+                    <label class="ep-vh" for="{{ form.link.id_for_label }}">Link</label>
+                    <input type="url" name="{{ form.link.html_name }}" id="{{ form.link.id_for_label }}" value="{{ form.link.value|default:'' }}" placeholder="https://…" maxlength="500">
+                </div>
+                {% for error in form.link.errors %}<p class="ep-error">{{ error }}</p>{% endfor %}
+                <div class="fp-compose-bar">
+                    <input type="file" class="ep-vh" name="{{ form.image.html_name }}" id="fp-image" accept="image/jpeg,image/png,image/webp" data-fp-image>
+                    <label for="fp-image" class="fp-tool" title="Add a photo"><span class="material-icons fp-c-photo" aria-hidden="true">image</span><span>Photo</span></label>
+                    <button type="button" class="fp-tool" data-fp-link-toggle title="Add a link"><span class="material-icons fp-c-link" aria-hidden="true">link</span><span>Link</span></button>
+                    <span class="fp-compose-who" title="Change this in Edit profile → Privacy → Updates">
+                        <span class="material-icons" aria-hidden="true">{% if my_profile.updates_visibility == 'public' %}public{% elif my_profile.updates_visibility == 'members' %}groups{% else %}lock{% endif %}</span>{{ my_profile.get_updates_visibility_display }}
+                    </span>
+                    <span class="ep-count" data-fp-count></span>
+                    <button type="submit" class="ep-btn ep-btn-primary ep-btn-sm">Post</button>
+                </div>
+            </form>
+        </details>
+        {% elif my_profile and my_profile.is_suspended %}
+        <div class="ep-notice warn"><span>Your profile is suspended, so you cannot post. Please contact ELTAN.</span></div>
+        {% else %}
+        <div class="ep-card fp-publish-prompt">
+            <span class="material-icons" aria-hidden="true">campaign</span>
+            <div><strong>Join the conversation</strong><p>Publish your eProfile to post, react and comment.</p></div>
+            <a href="{% url 'profiles:me' %}" class="ep-btn ep-btn-primary ep-btn-sm">Go to my eProfile</a>
         </div>
-        <button type="submit" class="btn-modern btn-primary-modern"><span class="material-icons">send</span> Post</button>
-    </div></form>
-    {% else %}
-    <div class="pr-banner warn"><span>Publish your profile to post updates.</span><a href="{% url 'profiles:me' %}" class="btn-modern btn-primary-modern">My profile</a></div>
-    {% endif %}
+        {% endif %}
 
-    <div class="card-modern"><div class="card-body">
-        {% for update in page.object_list %}
-            {% include 'profiles/_update.html' %}
-        {% empty %}
-            <p style="margin:0; color:#757575;">{% if has_connections %}No updates yet.{% else %}Connect with colleagues to see their updates here. <a href="{% url 'profiles:directory' %}" style="color:#C5630C;">Find colleagues</a>{% endif %}</p>
-        {% endfor %}
-    </div></div>
+        <div class="fp-scope" role="tablist" aria-label="Whose posts to show">
+            <a role="tab" href="{% url 'profiles:home' %}" class="{% if scope != 'network' %}is-on{% endif %}" aria-selected="{% if scope != 'network' %}true{% else %}false{% endif %}">All members</a>
+            <a role="tab" href="{% url 'profiles:home' %}?show=network" class="{% if scope == 'network' %}is-on{% endif %}" aria-selected="{% if scope == 'network' %}true{% else %}false{% endif %}">My network</a>
+            <span class="fp-scope-note">Most recent first</span>
+        </div>
 
-    {% if page.has_other_pages %}
-    <nav aria-label="Pages" style="display:flex; justify-content:center; gap:.5rem;">
-        {% if page.has_previous %}<a class="btn-modern btn-outline-modern" href="?page={{ page.previous_page_number }}">Newer</a>{% endif %}
-        {% if page.has_next %}<a class="btn-modern btn-outline-modern" href="?page={{ page.next_page_number }}">Older</a>{% endif %}
-    </nav>
-    {% endif %}
+        <div class="fp-posts" data-fp-posts>
+            {% if posts %}
+                {% include 'profiles/_post_page.html' %}
+            {% else %}
+            <div class="ep-card fp-empty">
+                <span class="material-icons" aria-hidden="true">forum</span>
+                {% if scope == 'network' and not has_connections %}
+                <h2>Your network feed is quiet</h2>
+                <p>Connect with colleagues and their posts will appear here.</p>
+                <a href="{% url 'profiles:directory' %}" class="ep-btn ep-btn-primary ep-btn-sm">Find colleagues</a>
+                {% else %}
+                <h2>No posts yet</h2>
+                <p>Be the first to share an idea, a classroom win or a useful resource.</p>
+                {% endif %}
+            </div>
+            {% endif %}
+        </div>
+    </main>
+
+    {# ------------------------------------------------------------ right: discover #}
+    <aside class="fp-right" aria-label="Suggestions">
+        {% if suggestions %}
+        <section class="ep-card fp-side">
+            <h2>People you may know</h2>
+            <ul class="fp-people">
+                {% for person in suggestions %}
+                <li>
+                    <a href="{{ person.get_absolute_url }}" class="fp-av">{% include 'profiles/_avatar.html' with profile=person %}</a>
+                    <div class="fp-person">
+                        <a href="{{ person.get_absolute_url }}" class="fp-name">{{ person.full_name }}</a>
+                        <span class="fp-headline">{{ person.headline|default:person.institution|default:"ELTAN member" }}</span>
+                        {% if my_profile and my_profile.is_published %}
+                        <form method="post" action="{% url 'profiles:connect' person.username %}">
+                            {% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            <button type="submit" class="ep-btn ep-btn-ghost ep-btn-sm"><span class="material-icons" aria-hidden="true">person_add</span> Connect</button>
+                        </form>
+                        {% endif %}
+                    </div>
+                </li>
+                {% endfor %}
+            </ul>
+            <a href="{% url 'profiles:directory' %}" class="fp-side-more">See more colleagues <span class="material-icons" aria-hidden="true">arrow_forward</span></a>
+        </section>
+        {% endif %}
+
+        {% if upcoming_events %}
+        <section class="ep-card fp-side">
+            <h2>Upcoming at ELTAN</h2>
+            <ul class="fp-events">
+                {% for event in upcoming_events %}
+                <li>
+                    <a href="{% url 'events:detail' event.pk %}">
+                        <span class="fp-date"><strong>{{ event.event_date|date:"j" }}</strong><span>{{ event.event_date|date:"M" }}</span></span>
+                        <span><strong>{{ event.event_title }}</strong><small>{{ event.event_location }}</small></span>
+                    </a>
+                </li>
+                {% endfor %}
+            </ul>
+            <a href="{% url 'events' %}" class="fp-side-more">All events <span class="material-icons" aria-hidden="true">arrow_forward</span></a>
+        </section>
+        {% endif %}
+
+        <p class="fp-foot">eProfiles is ELTAN's professional network. Keep it collegial: <a href="{% url 'profiles:privacy' %}">privacy</a> · report anything that is not.</p>
+    </aside>
 </div>
-</section>
+</div>
+<script src="{% static 'profiles/feed.js' %}" defer></script>
 {% endblock %}
