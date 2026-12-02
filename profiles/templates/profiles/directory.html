@@ -1,63 +1,91 @@
 {% extends 'base.html' %}
 
-{% block title %}eProfiles: find ELTAN members | ELTAN{% endblock %}
+{% block title %}Find colleagues | ELTAN eProfiles{% endblock %}
 {% block meta_description %}Find English language teachers and lecturers across Nigeria in ELTAN eProfiles.{% endblock %}
-{% block extra_css %}{% include 'profiles/_styles.html' %}{% endblock %}
+{% block extra_css %}
+{% include 'profiles/_styles.html' %}
+{% include 'profiles/_eprofile_styles.html' %}
+{% include 'profiles/_feed_styles.html' %}
+{% include 'profiles/_network_styles.html' %}
+{% endblock %}
 
 {% block content %}
-<section class="page-header">
-    <div class="container">
-        <p class="subtitle">ELTAN network</p>
-        <h1>eProfiles</h1>
-        <p class="description">English language teachers and lecturers across Nigeria</p>
-    </div>
-</section>
+<div class="ep fp">
+<div class="fp-layout nx-layout">
+    {% include 'profiles/_network_side.html' with active='directory' %}
 
-<section class="content-container">
-<div class="pr-wrap pr-stack">
-    {% if user.is_authenticated %}
-    <div class="pr-banner info">
-        {% if my_profile and my_profile.is_published %}
-        <span>Your eProfile is live.</span>
-        <span style="display:flex; gap:.5rem; flex-wrap:wrap;">
-            <a href="{{ my_profile.get_absolute_url }}" class="btn-modern btn-outline-modern">My profile</a>
-            <a href="{% url 'profiles:feed' %}" class="btn-modern btn-outline-modern">Feed</a>
-            <a href="{% url 'profiles:connections' %}" class="btn-modern btn-outline-modern">Connections</a>
-        </span>
-        {% else %}
-        <span>Build your profile and publish it to appear here and connect with colleagues.</span>
-        <a href="{% url 'profiles:edit' %}" class="btn-modern btn-primary-modern">Set up my profile</a>
-        {% endif %}
-    </div>
-    {% endif %}
+    <main class="nx-main">
+        {% if messages %}{% for message in messages %}
+            <div class="ep-flash{% if message.tags == 'error' %} error{% endif %}" role="status">{{ message }}</div>
+        {% endfor %}{% endif %}
 
-    <form method="get" class="card-modern" role="search" aria-label="Search members"><div class="card-body pr-row" style="align-items:end;">
-        <div class="pr-field"><label for="{{ form.q.id_for_label }}">{{ form.q.label }}</label>{{ form.q }}</div>
-        <div class="pr-field"><label for="{{ form.state.id_for_label }}">State</label>{{ form.state }}</div>
-        <div class="pr-field"><label for="{{ form.level.id_for_label }}">{{ form.level.label }}</label>{{ form.level }}</div>
-        <div class="pr-field"><label for="{{ form.specialization.id_for_label }}">Specialization</label>{{ form.specialization }}</div>
-        <div class="pr-field" style="display:flex; gap:.5rem;">
-            <button type="submit" class="btn-modern btn-primary-modern"><span class="material-icons">search</span> Search</button>
-            {% if request.GET %}<a href="{% url 'profiles:directory' %}" class="btn-modern btn-outline-modern">Clear</a>{% endif %}
+        <section class="ep-card nx-search">
+            <div class="nx-search-head">
+                <div>
+                    <h1>Find colleagues</h1>
+                    <p>English language teachers and lecturers across Nigeria</p>
+                </div>
+                {% if user.is_authenticated and my_profile and not my_profile.is_published %}
+                <a href="{{ my_profile.get_absolute_url }}" class="ep-btn ep-btn-primary ep-btn-sm">Publish my eProfile to appear here</a>
+                {% endif %}
+            </div>
+            <form method="get" role="search" aria-label="Search eProfiles" class="nx-search-form">
+                <div class="nx-q">
+                    <span class="material-icons" aria-hidden="true">search</span>
+                    <label class="ep-vh" for="{{ form.q.id_for_label }}">{{ form.q.label }}</label>
+                    <input type="search" name="{{ form.q.html_name }}" id="{{ form.q.id_for_label }}" value="{{ form.q.value|default:'' }}" placeholder="Search by name, school or specialization" autocomplete="off">
+                    <button type="submit" class="ep-btn ep-btn-primary ep-btn-sm">Search</button>
+                </div>
+                <div class="nx-filters">
+                    <label class="nx-filter{% if form.state.value %} is-set{% endif %}">
+                        <span class="material-icons" aria-hidden="true">place</span>
+                        <span class="ep-vh">State</span>
+                        <select name="{{ form.state.html_name }}" onchange="this.form.submit()">
+                            {% for value, label in form.fields.state.choices %}<option value="{{ value }}" {% if form.state.value == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+                        </select>
+                    </label>
+                    <label class="nx-filter{% if form.level.value %} is-set{% endif %}">
+                        <span class="material-icons" aria-hidden="true">auto_stories</span>
+                        <span class="ep-vh">Teaches</span>
+                        <select name="{{ form.level.html_name }}" onchange="this.form.submit()">
+                            {% for value, label in form.fields.level.choices %}<option value="{{ value }}" {% if form.level.value == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+                        </select>
+                    </label>
+                    <label class="nx-filter nx-filter-text{% if form.specialization.value %} is-set{% endif %}">
+                        <span class="material-icons" aria-hidden="true">sell</span>
+                        <span class="ep-vh">Specialization</span>
+                        <input type="text" name="{{ form.specialization.html_name }}" value="{{ form.specialization.value|default:'' }}" placeholder="Specialization">
+                    </label>
+                    {% if filtered %}<a href="{% url 'profiles:directory' %}" class="nx-clear"><span class="material-icons" aria-hidden="true">close</span>Clear all</a>{% endif %}
+                </div>
+            </form>
+        </section>
+
+        <div class="nx-results-head">
+            <h2>{% if filtered %}{{ page.paginator.count }} result{{ page.paginator.count|pluralize }}{% else %}{{ page.paginator.count }} member{{ page.paginator.count|pluralize }} on eProfiles{% endif %}</h2>
         </div>
-    </div></form>
 
-    <p style="color:#616161; margin:0;">{{ page.paginator.count }} member{{ page.paginator.count|pluralize }}</p>
-    {% if page.object_list %}
-    <div class="pr-cards">
-        {% for profile in page.object_list %}{% include 'profiles/_card.html' %}{% endfor %}
-    </div>
-    {% else %}
-    <p style="color:#616161;">No members match that search.</p>
-    {% endif %}
+        {% if page.object_list %}
+        <div class="nx-grid">
+            {% for person in page.object_list %}{% include 'profiles/_person_card.html' with can_connect=my_profile.is_published %}{% endfor %}
+        </div>
+        {% else %}
+        <div class="ep-card fp-empty">
+            <span class="material-icons" aria-hidden="true">person_search</span>
+            <h2>No one matches that search</h2>
+            <p>Try fewer words, or clear a filter.</p>
+            <a href="{% url 'profiles:directory' %}" class="ep-btn ep-btn-ghost ep-btn-sm">Clear the search</a>
+        </div>
+        {% endif %}
 
-    {% if page.has_other_pages %}
-    <nav aria-label="Pages" style="display:flex; justify-content:center; gap:.5rem;">
-        {% if page.has_previous %}<a class="btn-modern btn-outline-modern" href="?{% if query %}{{ query }}&{% endif %}page={{ page.previous_page_number }}">Previous</a>{% endif %}
-        <span style="align-self:center; color:#616161;">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
-        {% if page.has_next %}<a class="btn-modern btn-outline-modern" href="?{% if query %}{{ query }}&{% endif %}page={{ page.next_page_number }}">Next</a>{% endif %}
-    </nav>
-    {% endif %}
+        {% if page.has_other_pages %}
+        <nav class="nx-pages" aria-label="Pages">
+            {% if page.has_previous %}<a class="ep-btn ep-btn-ghost ep-btn-sm" href="?{% if query %}{{ query }}&amp;{% endif %}page={{ page.previous_page_number }}"><span class="material-icons" aria-hidden="true">chevron_left</span> Previous</a>{% endif %}
+            <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+            {% if page.has_next %}<a class="ep-btn ep-btn-ghost ep-btn-sm" href="?{% if query %}{{ query }}&amp;{% endif %}page={{ page.next_page_number }}">Next <span class="material-icons" aria-hidden="true">chevron_right</span></a>{% endif %}
+        </nav>
+        {% endif %}
+    </main>
 </div>
-</section>
+</div>
 {% endblock %}

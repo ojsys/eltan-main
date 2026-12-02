@@ -2,7 +2,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
@@ -51,6 +51,48 @@ def _visible_to(level):
     return [PUBLIC]
 
 
+# --- the eProfiles side column ----------------------------------------------------
+
+def _network_sidebar(request):
+    """What the left column of the feed, directory and network pages shows."""
+    if not request.user.is_authenticated:
+        return {'my_profile': None}
+    my_profile = Profile.objects.filter(user=request.user).first()
+    percent, _ = my_profile.completeness() if my_profile else (0, [])
+    return {
+        'my_profile': my_profile,
+        'completeness': percent,
+        'connection_count': services.connection_count(request.user),
+        'pending_requests': Connection.objects.filter(recipient=request.user, status=Connection.PENDING).count(),
+    }
+
+
+def _connection_states(viewer, profiles):
+    """For each listed member: connected, sent, received, or nothing. Keyed by user id."""
+    if not viewer.is_authenticated:
+        return {}
+    ids = [profile.user_id for profile in profiles]
+    states = {}
+    links = Connection.objects.filter(
+        Q(requester=viewer, recipient_id__in=ids) | Q(recipient=viewer, requester_id__in=ids),
+    ).exclude(status=Connection.DECLINED)
+    for link in links:
+        other = link.recipient_id if link.requester_id == viewer.pk else link.requester_id
+        if link.status == Connection.ACCEPTED:
+            states[other] = 'connected'
+        else:
+            states[other] = 'sent' if link.requester_id == viewer.pk else ('received', link.pk)
+    return states
+
+
+def _card_facts(profiles, level):
+    """Institution and state for a person card, only where this viewer may see them."""
+    for profile in profiles:
+        profile.card_institution = profile.institution if profile.can_see('institution', level) else ''
+        profile.card_state = profile.state_label if profile.state and profile.can_see('state', level) else ''
+    return profiles
+
+
 # --- the directory (PR-5) ---------------------------------------------------------
 
 def directory(request):
@@ -86,11 +128,19 @@ def directory(request):
             )
 
     page = Paginator(profiles, 24).get_page(request.GET.get('page'))
+    page.object_list = list(page.object_list)      # annotated below, so evaluate once
+    _card_facts(page.object_list, level)
+    states = _connection_states(request.user, page.object_list)
+    for profile in page.object_list:
+        state = states.get(profile.user_id)
+        profile.conn_state, profile.conn_pk = (state if isinstance(state, tuple) else (state, None))
+        profile.is_me = request.user.is_authenticated and profile.user_id == request.user.pk
     query = request.GET.copy()
     query.pop('page', None)
+    filtered = form.is_valid() and any(form.cleaned_data.values())
     return render(request, 'profiles/directory.html', {
-        'form': form, 'page': page, 'level': level, 'query': query.urlencode(),
-        'my_profile': Profile.objects.filter(user=request.user).first() if request.user.is_authenticated else None,
+        'form': form, 'page': page, 'level': level, 'query': query.urlencode(), 'filtered': filtered,
+        **_network_sidebar(request),
     })
 
 
@@ -224,14 +274,27 @@ def privacy(request):
 @login_required
 def connections(request):
     user = request.user
-    accepted_ids = Connection.connected_user_ids(user)
+    incoming = list(Connection.objects.filter(recipient=user, status=Connection.PENDING)
+                    .select_related('requester__profile'))
+    outgoing = list(Connection.objects.filter(requester=user, status=Connection.PENDING)
+                    .select_related('recipient__profile'))
+    accepted = (Connection.objects.filter(Q(requester=user) | Q(recipient=user), status=Connection.ACCEPTED)
+                .select_related('requester__profile', 'recipient__profile')
+                .order_by(F('responded_at').desc(nulls_last=True), '-created_at'))
+    connected = []
+    for link in accepted:
+        other = link.recipient if link.requester_id == user.pk else link.requester
+        profile = getattr(other, 'profile', None)
+        if profile is not None:
+            connected.append((profile, link.responded_at or link.created_at))
+
+    tab = request.GET.get('tab')
+    if tab not in ('connections', 'invitations', 'sent'):
+        tab = 'invitations' if incoming else 'connections'
     return render(request, 'profiles/connections.html', {
-        'incoming': Connection.objects.filter(recipient=user, status=Connection.PENDING)
-                                      .select_related('requester__profile'),
-        'outgoing': Connection.objects.filter(requester=user, status=Connection.PENDING)
-                                      .select_related('recipient__profile'),
-        'connected': Profile.objects.filter(user_id__in=accepted_ids).select_related('user'),
-        'my_profile': Profile.objects.filter(user=user).first(),
+        'incoming': incoming, 'outgoing': outgoing, 'connected': connected, 'tab': tab,
+        'suggestions': _card_facts(services.people_you_may_know(user, limit=6), services.viewer_level(user)),
+        **_network_sidebar(request),
     })
 
 
@@ -263,7 +326,7 @@ def respond(request, pk):
     else:
         name = f'{connection.requester.first_name} {connection.requester.last_name}'.strip()
         messages.success(request, f'You are now connected with {name}.' if accept else 'Request declined.')
-    return redirect('profiles:connections')
+    return redirect(_safe_next(request, reverse('profiles:connections')))
 
 
 @login_required
@@ -321,14 +384,10 @@ def feed(request):
         # "Show more" fetches the next page's cards and appends them.
         return render(request, 'profiles/_post_page.html', {'posts': posts, 'page': page, 'scope': scope})
 
-    my_profile = Profile.objects.filter(user=request.user).first()
-    percent, missing = my_profile.completeness() if my_profile else (0, [])
     today = timezone.localdate()
     return render(request, 'profiles/feed.html', {
-        'form': form, 'page': page, 'posts': posts, 'scope': scope, 'my_profile': my_profile,
-        'completeness': percent, 'missing': missing,
-        'connection_count': services.connection_count(request.user),
-        'pending_requests': Connection.objects.filter(recipient=request.user, status=Connection.PENDING).count(),
+        'form': form, 'page': page, 'posts': posts, 'scope': scope,
+        **_network_sidebar(request),
         'has_connections': bool(Connection.connected_user_ids(request.user)),
         'suggestions': services.people_you_may_know(request.user),
         'upcoming_events': Events.objects.filter(is_published=True)

@@ -13,31 +13,7 @@
 <div class="fp-layout">
 
     {# ------------------------------------------------------------ left: me #}
-    <aside class="fp-left" aria-label="Your eProfile">
-        <section class="ep-card fp-me">
-            {% if my_profile %}
-            <div class="fp-me-cover" {% if my_profile.cover %}style="background-image:url('{{ my_profile.cover.url }}');"{% endif %}></div>
-            <a href="{{ my_profile.get_absolute_url }}" class="fp-me-av">{% include 'profiles/_avatar.html' with profile=my_profile %}</a>
-            <a href="{{ my_profile.get_absolute_url }}" class="fp-me-name">{{ my_profile.full_name }}</a>
-            <p class="fp-me-headline">{{ my_profile.headline|default:"Add a headline so colleagues know what you do" }}</p>
-            {% if my_profile.institution %}<p class="fp-me-inst"><span class="material-icons" aria-hidden="true">school</span>{{ my_profile.institution }}</p>{% endif %}
-            <div class="fp-me-stats">
-                <a href="{% url 'profiles:connections' %}"><span>Connections</span><strong>{{ connection_count }}</strong></a>
-                {% if pending_requests %}<a href="{% url 'profiles:connections' %}"><span>Requests waiting</span><strong class="fp-accent">{{ pending_requests }}</strong></a>{% endif %}
-                {% if completeness < 100 %}<a href="{% url 'profiles:edit' %}"><span>Profile strength</span><strong>{{ completeness }}%</strong></a>{% endif %}
-            </div>
-            {% if not my_profile.is_published %}
-            <div class="fp-me-cta"><a href="{{ my_profile.get_absolute_url }}" class="ep-btn ep-btn-primary ep-btn-sm" style="width:100%; justify-content:center;">Publish my eProfile</a></div>
-            {% endif %}
-            {% endif %}
-        </section>
-        <nav class="ep-card fp-shortcuts ep-links" aria-label="eProfiles">
-            <a href="{% url 'profiles:directory' %}"><span class="material-icons" aria-hidden="true">travel_explore</span>Find colleagues<span class="material-icons ep-chev" aria-hidden="true">chevron_right</span></a>
-            <a href="{% url 'profiles:connections' %}"><span class="material-icons" aria-hidden="true">group</span>My network<span class="material-icons ep-chev" aria-hidden="true">chevron_right</span></a>
-            <a href="{% url 'profiles:notifications' %}"><span class="material-icons" aria-hidden="true">notifications_none</span>Notifications{% if network_unread %}<span class="pr-badge" style="margin-left:.4rem;">{{ network_unread }}</span>{% endif %}<span class="material-icons ep-chev" aria-hidden="true">chevron_right</span></a>
-            <a href="{% url 'events' %}"><span class="material-icons" aria-hidden="true">event</span>Events<span class="material-icons ep-chev" aria-hidden="true">chevron_right</span></a>
-        </nav>
-    </aside>
+    {% include 'profiles/_network_side.html' with active='feed' %}
 
     {# ------------------------------------------------------------ centre: the feed #}
     <main class="fp-main">
