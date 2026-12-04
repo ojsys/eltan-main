@@ -13,6 +13,8 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
 from membership.models import Events
+from events import badges as event_badges
+from membership.access import has_member_access, members_only, members_only_message
 from portfolio.sources import eltan_certificates
 
 from . import props as P
@@ -191,6 +193,7 @@ def detail(request, username):
     share_url = request.build_absolute_uri(profile.get_absolute_url())
     experiences = list(profile.experiences.all()) if show['experience'] else []
     certificates = eltan_certificates(profile.user) if show['certificates'] else []
+    badges = event_badges.badges_for(profile.user) if show['certificates'] else []
     first_year = min((item.start_year for item in experiences if item.start_year), default=None)
     can_publish, cannot_publish_reason = services.can_publish(profile.user) if is_owner else (True, '')
 
@@ -240,6 +243,7 @@ def detail(request, username):
             'title': entry.title, 'url': entry.event_url, 'description': entry.description or 'Certificate of participation',
             'when': entry.when, 'hours': float(entry.cpd_hours) if entry.cpd_hours else None, 'verifyUrl': entry.link,
         } for entry in certificates],
+        'badges': badges,
         'experiences': [{'title': item.title, 'organization': item.organization, 'start': item.start_year,
                          'end': item.end_year, 'description': item.description} for item in experiences],
         'qualifications': [{'title': item.title, 'organization': item.organization, 'start': item.start_year,
@@ -444,7 +448,7 @@ def connections(request):
     }, title='My network')
 
 
-@login_required
+@members_only('community')
 @require_POST
 def connect(request, username):
     profile = get_object_or_404(Profile, username=username)
@@ -460,7 +464,7 @@ def connect(request, username):
     return redirect(_safe_next(request, profile.get_absolute_url()))
 
 
-@login_required
+@members_only('community')
 @require_POST
 def respond(request, pk):
     connection = get_object_or_404(Connection, pk=pk, recipient=request.user)
@@ -507,6 +511,10 @@ def home(request):
 
 @login_required
 def feed(request):
+    may_take_part = has_member_access(request.user)
+    if request.method == 'POST' and not may_take_part:
+        messages.info(request, members_only_message('community'))
+        return redirect('profiles:home')
     form = UpdateForm(request.POST or None, request.FILES or None)
     if request.method == 'POST' and form.is_valid():
         try:
@@ -542,7 +550,9 @@ def feed(request):
         'scope': scope,
         'posts': posts,
         'nextPage': next_page,
-        'canPost': bool(my_profile and my_profile.is_published and not my_profile.is_suspended),
+        'canPost': bool(may_take_part and my_profile and my_profile.is_published and not my_profile.is_suspended),
+        'mayTakePart': may_take_part,
+        'subscribeUrl': reverse('subscribe'),
         'postVisibility': my_profile.updates_visibility if my_profile else 'members',
         'hasConnections': bool(Connection.connected_user_ids(request.user)),
         'suggestions': [P.card(p) for p in services.people_you_may_know(request.user)],
@@ -569,7 +579,7 @@ def post(request, pk):
         description=update.text[:160])
 
 
-@login_required
+@members_only('community')
 @require_POST
 def react(request, pk):
     update = get_object_or_404(Update, pk=pk)
@@ -591,7 +601,7 @@ def react(request, pk):
     return redirect(_safe_next(request, update.get_absolute_url()))
 
 
-@login_required
+@members_only('community')
 @require_POST
 def comment(request, pk):
     update = get_object_or_404(Update, pk=pk)

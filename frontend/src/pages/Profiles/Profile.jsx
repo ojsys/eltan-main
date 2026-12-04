@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Head, usePage } from '@inertiajs/react'
 import {
-  Award, BadgeCheck, BookOpen, Briefcase, ChevronRight, CircleAlert, CirclePlus, Clock, EyeOff, Flag, Globe,
+  Award, BadgeCheck, Medal, BookOpen, Briefcase, ChevronRight, CircleAlert, CirclePlus, Clock, EyeOff, Flag, Globe,
   GraduationCap, Lock, Mail, MapPin, Newspaper, PenLine, Phone, School, Search, Share2, ShieldCheck, Sparkles,
   UserMinus, UserPlus, UserRoundCheck, UsersRound,
 } from 'lucide-react'
@@ -10,6 +10,7 @@ import { formatDate } from '../../lib/format'
 import { postForm } from '../../lib/http'
 import { Button, ButtonLink, Card, Container, cx } from '../../components/ui'
 import Avatar from '../../components/profiles/Avatar'
+import { BadgeShelf, EventBadge } from '../../components/EventBadge'
 import PostCard from '../../components/profiles/PostCard'
 
 const CHIP_ICON = { public: Globe, members: UsersRound, private: Lock }
@@ -62,13 +63,14 @@ function Relation({ relation, profile, connectionId }) {
       </>
     )
   }
+  if (!auth.user.isMember) return <ButtonLink href="/subscribe/" variant="secondary"><UserPlus className="size-4" aria-hidden />Members can connect · Subscribe</ButtonLink>
   if (relation === 'sent') return <Button variant="secondary" onClick={() => postForm(`/members/${profile.username}/disconnect/`, { next: here })}><Clock className="size-4" aria-hidden />Request sent · withdraw</Button>
   if (relation === 'received') return <Button onClick={() => postForm(`/members/connections/${connectionId}/respond/`, { accept: '1', next: here })}><UserRoundCheck className="size-4" aria-hidden />Accept request</Button>
   return <Button onClick={() => postForm(`/members/${profile.username}/connect/`, { next: here })}><UserPlus className="size-4" aria-hidden />Connect</Button>
 }
 
 export default function Profile({
-  profile, show, chips, isOwner, isStaffView, relation, connectionId, connectionCount, connections, certificates,
+  profile, show, chips, isOwner, isStaffView, relation, connectionId, connectionCount, connections, certificates, badges,
   experiences, qualifications, yearsTeaching, posts: firstPosts, reactionKinds, completeness, missing, canPublish,
   cannotPublishReason, reportUrl,
 }) {
@@ -80,6 +82,7 @@ export default function Profile({
   }
   const tabs = [
     profile.bio && ['about', 'About'],
+    show.certificates && badges.length > 0 && ['badges', 'Badges'],
     show.certificates && ['certificates', 'Certificates'],
     experiences.length && ['experience', 'Experience'],
     qualifications.length && ['qualifications', 'Qualifications'],
@@ -136,6 +139,12 @@ export default function Profile({
               {(show.connections || isOwner || show.certificates || yearsTeaching) && (
                 <div className="mt-5 flex flex-wrap gap-2">
                   {(show.connections || isOwner) && <AppLink href={isOwner ? '/members/connections/' : '#sec-connections'} className="rounded-2xl bg-stone-50 px-4 py-2.5 ring-1 ring-line hover:bg-stone-100"><strong className="text-lg">{connectionCount}</strong> <span className="text-sm text-stone-500">connection{connectionCount === 1 ? '' : 's'}</span></AppLink>}
+                  {show.certificates && badges.length > 0 && (
+                    <a href="#sec-badges" className="flex items-center gap-2.5 rounded-2xl bg-stone-50 py-1.5 pr-4 pl-2 ring-1 ring-line hover:bg-stone-100">
+                      <span className="flex -space-x-3">{badges.slice(0, 4).map((b) => <EventBadge key={b.id} badge={b} title="" className="size-9" />)}</span>
+                      <span><strong className="text-lg">{badges.length}</strong> <span className="text-sm text-stone-500">badge{badges.length === 1 ? '' : 's'}</span></span>
+                    </a>
+                  )}
                   {show.certificates && <a href="#sec-certificates" className="rounded-2xl bg-stone-50 px-4 py-2.5 ring-1 ring-line hover:bg-stone-100"><strong className="text-lg">{certificates.length}</strong> <span className="text-sm text-stone-500">ELTAN certificate{certificates.length === 1 ? '' : 's'}</span></a>}
                   {yearsTeaching ? <a href="#sec-experience" className="rounded-2xl bg-stone-50 px-4 py-2.5 ring-1 ring-line hover:bg-stone-100"><strong className="text-lg">{yearsTeaching}+</strong> <span className="text-sm text-stone-500">year{yearsTeaching === 1 ? '' : 's'} teaching</span></a> : null}
                 </div>
@@ -153,6 +162,18 @@ export default function Profile({
               {profile.bio && (
                 <Section id="sec-about" icon={Sparkles} title="About" chip={chips.bio}>
                   <p className="leading-relaxed whitespace-pre-line text-stone-700">{profile.bio}</p>
+                </Section>
+              )}
+              {show.certificates && (badges.length > 0 || isOwner) && (
+                <Section id="sec-badges" icon={Medal} title="Badges" chip={chips.certificates}>
+                  {badges.length > 0 ? (
+                    <>
+                      <BadgeShelf badges={badges} />
+                      <p className="mt-5 text-xs text-stone-500">Earned by attending ELTAN webinars and events. Each badge links to a page that confirms it.</p>
+                    </>
+                  ) : (
+                    <p className="text-sm text-stone-500">Attend an ELTAN webinar and complete its short activity to earn a badge. Your badges appear here automatically.</p>
+                  )}
                 </Section>
               )}
               {show.certificates && (

@@ -8,8 +8,10 @@ from django.utils.html import format_html
 
 from membership.models import Events
 
-from . import services
+from . import awards, services
 from .models import (
+    Award,
+    AwardCertificate,
     CertificateLog,
     CertificateTemplate,
     EventAnswer,
@@ -25,8 +27,8 @@ from .models import (
 
 @admin.register(EventType)
 class EventTypeAdmin(admin.ModelAdmin):
-    list_display = ('name', 'order', 'certificate_template')
-    list_editable = ('order', 'certificate_template')
+    list_display = ('name', 'order', 'certificate_template', 'badge_colour')
+    list_editable = ('order', 'certificate_template', 'badge_colour')
     prepopulated_fields = {'slug': ('name',)}
 
 
@@ -95,6 +97,13 @@ class EventSetupInline(admin.StackedInline):
             ('certificate_name_x', 'certificate_name_baseline'),
             ('certificate_name_max_width', 'certificate_name_font_size'),
         )}),
+        ('Badge', {
+            'description': (
+                'Everyone who receives a certificate also gets this event\'s badge on their dashboard and eProfile. '
+                'Without artwork, a badge is drawn in the event type\'s colour with the event\'s month and year.'
+            ),
+            'fields': ('badge_image', 'badge_label'),
+        }),
     )
 
 
@@ -448,3 +457,137 @@ class EventCertificateAdmin(admin.ModelAdmin):
             services.revoke_certificate(before, reason, by=request.user)
         elif not obj.is_revoked and before.is_revoked:
             services.restore_certificate(before, reason, by=request.user)
+
+
+# --- awards: the Yearly Professional Certificate and special awards --------------
+
+class AwardCertificateInlineForm(forms.ModelForm):
+    class Meta:
+        model = AwardCertificate
+        fields = ('user', 'recipient_name', 'email', 'citation')
+
+    def clean(self):
+        data = super().clean()
+        if not data.get('user') and not (data.get('recipient_name') and data.get('email')):
+            raise forms.ValidationError('Choose a member, or give a name and an email address.')
+        return data
+
+
+class AwardCertificateInline(admin.TabularInline):
+    model = AwardCertificate
+    form = AwardCertificateInlineForm
+    extra = 0
+    autocomplete_fields = ('user',)
+    fields = ('user', 'recipient_name', 'email', 'citation', 'certificate_id', 'emailed', 'is_revoked')
+    readonly_fields = ('certificate_id', 'emailed', 'is_revoked')
+    verbose_name = 'Recipient'
+    verbose_name_plural = 'Recipients — add a row per person; each is emailed their certificate when you save'
+    can_delete = False
+
+    @admin.display(boolean=True, description='Emailed')
+    def emailed(self, obj):
+        return bool(obj.emailed_at)
+
+    def has_add_permission(self, request, obj=None):
+        # The yearly certificate is earned, never handed out.
+        return not (obj and obj.is_professional) and super().has_add_permission(request, obj)
+
+    def get_extra(self, request, obj=None, **kwargs):
+        return 0 if obj and obj.is_professional else 1
+
+    def has_change_permission(self, request, obj=None):
+        return not (obj and obj.is_professional) and super().has_change_permission(request, obj)
+
+
+@admin.register(Award)
+class AwardAdmin(admin.ModelAdmin):
+    list_display = ('__str__', 'kind', 'year', 'required_badges', 'issued', 'is_active')
+    list_filter = ('kind', 'year', 'is_active')
+    search_fields = ('title',)
+    actions = ['issue_professional']
+    inlines = [AwardCertificateInline]
+    fieldsets = (
+        (None, {
+            'description': (
+                'The <strong>Yearly Professional Certificate</strong> is issued automatically to anyone with the '
+                'required number of webinar badges from that year; one is created per year the first time someone '
+                'qualifies, and you can create it ahead to set its wording. A <strong>special award</strong> is '
+                'given to the people you add below.'
+            ),
+            'fields': ('kind', 'title', 'year', 'required_badges', 'is_active'),
+        }),
+        ('Certificate', {'fields': ('statement', 'description', 'cpd_hours', 'certificate_design')}),
+        ('Badge', {'fields': ('badge_image', 'badge_label')}),
+    )
+
+    @admin.display(description='Issued')
+    def issued(self, obj):
+        return obj.certificates.filter(is_revoked=False).count()
+
+    @admin.action(description='Issue the yearly certificate to everyone who qualifies')
+    def issue_professional(self, request, queryset):
+        total = 0
+        for award in queryset.filter(kind=Award.PROFESSIONAL, year__isnull=False):
+            total += awards.issue_professional_for_year(award.year, by=request.user)
+        self.message_user(request, f'{total} certificate{"" if total == 1 else "s"} issued and emailed.')
+
+    def save_formset(self, request, form, formset, change):
+        rows = formset.save(commit=False)
+        for row in rows:
+            new = row.pk is None
+            if new:
+                row.issued_by = request.user
+            row.save()
+            if new:
+                ok, error = awards.send_award(row)
+                if not ok:
+                    self.message_user(request, f'{row.recipient_name}: could not email the certificate ({error}).',
+                                      messages.WARNING)
+        formset.save_m2m()
+
+
+class AwardCertificateForm(forms.ModelForm):
+    reason = forms.CharField(required=False, max_length=300, widget=forms.TextInput(attrs={'size': 80}),
+                             help_text='Required when revoking.')
+
+    class Meta:
+        model = AwardCertificate
+        fields = ('is_revoked',)
+
+    def clean(self):
+        data = super().clean()
+        if data.get('is_revoked') and 'is_revoked' in self.changed_data and not (data.get('reason') or '').strip():
+            self.add_error('reason', 'Give a reason for revoking it.')
+        return data
+
+
+@admin.register(AwardCertificate)
+class AwardCertificateAdmin(admin.ModelAdmin):
+    form = AwardCertificateForm
+    list_display = ('certificate_id', 'recipient_name', 'award', 'issued_at', 'emailed', 'download_count', 'is_revoked')
+    list_filter = ('award__kind', 'award', 'is_revoked')
+    search_fields = ('certificate_id', 'recipient_name', 'email')
+    readonly_fields = ('award', 'user', 'recipient_name', 'email', 'citation', 'certificate_id', 'certificate_title',
+                       'statement', 'subject', 'cpd_hours', 'webinar_count', 'issued_at', 'issued_by', 'emailed_at',
+                       'email_error', 'download_count', 'revoked_reason', 'revoked_at')
+    fields = readonly_fields + ('is_revoked', 'reason')
+    actions = ['resend']
+
+    @admin.display(boolean=True, description='Emailed')
+    def emailed(self, obj):
+        return bool(obj.emailed_at)
+
+    def has_add_permission(self, request):
+        return False
+
+    def save_model(self, request, obj, form, change):
+        before = AwardCertificate.objects.get(pk=obj.pk)
+        if obj.is_revoked and not before.is_revoked:
+            awards.revoke(before, form.cleaned_data.get('reason'))
+        elif not obj.is_revoked and before.is_revoked:
+            AwardCertificate.objects.filter(pk=obj.pk).update(is_revoked=False, revoked_reason='', revoked_at=None)
+
+    @admin.action(description='Email the certificate again')
+    def resend(self, request, queryset):
+        sent = sum(1 for certificate in queryset.filter(is_revoked=False) if awards.send_award(certificate)[0])
+        self.message_user(request, f'{sent} sent.')

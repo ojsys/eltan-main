@@ -14,6 +14,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.contrib.auth.decorators import login_required
 from django.contrib.admin.views.decorators import staff_member_required
 from django.views.decorators.http import require_POST
+from .access import members_only
 from .models import EltanConference, EltanConferenceRegistration, ConferenceCertificate, MemberProfile, Subscription, Sigs, SigsRegistration, Events, News, Resource, Certificate, CertificateSignatory, Newsletter, ELTANYearSetting, Download, ExcoMember, normalize_eltan_year
 from .forms import ConferenceRegistrationForm, MemberProfileUpdateForm, SigsForm, SubscriptionForm, DownloadForm, SponsorApplicationForm
 import qrcode
@@ -264,6 +265,7 @@ def sig_detail(request, pk):
 
 @login_required
 @require_POST
+@members_only('sigs')
 def join_sig(request, pk):
     """Join a SIG. A POST, so that no link elsewhere can sign a member up."""
     sig = get_object_or_404(Sigs, pk=pk, is_active=True)
@@ -355,7 +357,9 @@ def dash(request):
     my_event_registrations = []
     event_activities_due = []
     event_badges = []
+    webinar_progress = None
     try:
+        from events import badges as event_badge_props
         from events import certificates as event_certificates
         from events.models import EventRegistration
 
@@ -363,7 +367,7 @@ def dash(request):
             EventRegistration.objects
             .filter(models.Q(user=user) | models.Q(email=(user.email or '').lower()),
                     status=EventRegistration.CONFIRMED)
-            .select_related('event', 'event__setup', 'certificate', 'response')
+            .select_related('event', 'event__setup__event_type', 'certificate', 'response')
             .order_by('-event__event_date')
         )
         for registration in my_event_registrations:
@@ -376,10 +380,32 @@ def dash(request):
                 event_badges.append(certificate)
             elif setup and setup.activity_available and not registration.has_completed_activity:
                 event_activities_due.append(registration)
-        events_attended += sum(1 for r in my_event_registrations if r.has_completed_activity)
+        events_attended += sum(1 for r in my_event_registrations if r.attended or r.has_completed_activity)
         certificates_earned += len(event_badges)
+        for certificate in event_badges:
+            certificate.badge = event_badge_props.badge(certificate)
+        webinar_progress = event_badge_props.webinar_progress([c.badge for c in event_badges])
     except Exception:
         logger.exception('Could not load event registrations for the dashboard')
+
+    # The Yearly Professional Certificate and special awards.
+    award_props, professional = [], None
+    try:
+        from events import awards as event_awards
+        from events import badges as event_badge_props
+        from events import certificates as event_certificates
+
+        for award_certificate in event_awards.awards_for(user):
+            verify_url = request.build_absolute_uri(award_certificate.get_verify_url())
+            award_props.append({
+                **event_badge_props.award_badge(award_certificate),
+                'downloadUrl': award_certificate.get_download_url(),
+                'linkedinUrl': event_certificates.linkedin_url(award_certificate, verify_url),
+            })
+        certificates_earned += len(award_props)
+        professional = event_awards.progress(user)
+    except Exception:
+        logger.exception('Could not load awards for the dashboard')
 
     stats = {
         'events_attended': events_attended,
@@ -418,6 +444,9 @@ def dash(request):
         pending_certificate_registrations = []
 
     from frontend.inertia import render_page
+    from .access import has_member_access
+
+    badges_on_show = has_member_access(user)
 
     def membership_props(sub, progress=0):
         return {
@@ -452,21 +481,24 @@ def dash(request):
         },
         'activitiesDue': [{'title': r.event.event_title, 'url': r.get_absolute_url()} for r in event_activities_due],
         'badges': [{
-            'title': c.event_title,
-            'certificateTitle': c.certificate_title,
-            'cpdHours': float(c.cpd_hours) if c.cpd_hours else None,
-            'year': c.issued_at.year,
+            **c.badge,
             'downloadUrl': reverse('events:download_certificate', args=[c.registration.token]),
             'linkedinUrl': c.linkedin_url,
-            'verifyUrl': c.get_verify_url(),
-        } for c in event_badges],
+        } for c in event_badges if hasattr(c, 'badge')] if badges_on_show else [],
+        'lockedBadges': 0 if badges_on_show else len(event_badges),
+        'webinarProgress': webinar_progress,
+        'awards': award_props,
+        'professional': professional,
         'registrations': [{
             'title': r.event.event_title,
             'date': r.event.event_date,
             'url': r.get_absolute_url(),
             'ticket': r.ticket_id or '',
             'activity': 'done' if r.has_completed_activity else ('open' if r in event_activities_due else ''),
-        } for r in my_event_registrations if not getattr(r, 'certificate', None)],
+            # Guests' certificates are listed here, since they have no badge cards to carry them.
+            'certificateUrl': reverse('events:download_certificate', args=[r.token])
+            if not badges_on_show and getattr(r, 'certificate', None) in event_badges else None,
+        } for r in my_event_registrations if not badges_on_show or not getattr(r, 'certificate', None)],
         'upcoming': [{'title': e.event_title, 'date': e.event_date, 'url': reverse('events:detail', args=[e.pk])}
                      for e in upcoming_events],
         'news': [{'headline': n.headline, 'date': n.date_added, 'url': reverse('news_detail', args=[n.pk])}
@@ -2793,7 +2825,8 @@ def verifiedcert(request):
 
 
 def _is_member(user):
-    return user.is_authenticated and getattr(user, 'is_subscribed', False)
+    from .access import has_member_access
+    return has_member_access(user)
 
 
 def _may_download(user, resource):

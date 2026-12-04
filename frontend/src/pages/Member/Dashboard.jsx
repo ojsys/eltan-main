@@ -2,11 +2,12 @@ import { Head, usePage } from '@inertiajs/react'
 import {
   ArrowRight, Award, BadgeCheck, Bell, BookOpen, CalendarDays, CalendarCheck, CircleAlert, ClipboardCheck,
   Download, ExternalLink, FileText, Hourglass, IdCard, Library, MessageCircle, Newspaper, RefreshCw,
-  ShieldCheck, Ticket, TriangleAlert, UserRoundPen, UsersRound, Medal, CircleUserRound,
+  Share2, ShieldCheck, Ticket, Trophy, TriangleAlert, UserRoundPen, UsersRound, Medal, CircleUserRound,
 } from 'lucide-react'
 import { AppLink } from '../../lib/links'
 import { formatDate } from '../../lib/format'
 import { Badge, ButtonLink, Card, Container, cx } from '../../components/ui'
+import { EventBadge, WebinarYear } from '../../components/EventBadge'
 
 /* ---- pieces ------------------------------------------------------------ */
 
@@ -170,21 +171,10 @@ function Action({ href, icon: Icon, title, body, badge }) {
   )
 }
 
-function Medallion({ year }) {
-  return (
-    <span className="grid size-14 shrink-0 place-items-center rounded-full bg-[radial-gradient(circle_at_30%_25%,#f5a04a_0%,#e67918_45%,#b45309_100%)] text-white shadow-[0_0_0_3px_#fff,0_0_0_5px_#e67918]">
-      <span className="flex flex-col items-center leading-none">
-        <Award className="size-5" aria-hidden />
-        <span className="mt-0.5 text-[0.55rem] font-bold tracking-wider">{year}</span>
-      </span>
-    </span>
-  )
-}
-
 /* ---- page -------------------------------------------------------------- */
 
 export default function Dashboard({
-  member, today, membership, latest, stats, conferenceCertificates, activitiesDue, badges, registrations,
+  member, today, membership, latest, stats, conferenceCertificates, activitiesDue, badges, lockedBadges, webinarProgress, awards, professional, registrations,
   upcoming, news, sigs, links,
 }) {
   const { auth } = usePage().props
@@ -290,30 +280,88 @@ export default function Dashboard({
               </div>
             </section>
 
-            {(badges.length > 0 || registrations.length > 0) && (
-              <Panel title="My events and badges" icon={Medal} action={<PanelLink href={links.events}>Find events</PanelLink>}>
-                {badges.length > 0 && (
+            {(awards.length > 0 || professional) && (
+              <Panel title="Professional certificate and awards" icon={Trophy}>
+                {professional && !professional.earned && (
+                  <div className="mb-5 flex items-center gap-4 rounded-2xl bg-[linear-gradient(120deg,#fffbeb,#fef3c7)] p-4 ring-1 ring-amber-200">
+                    <EventBadge title="" className={cx('size-16', 'opacity-60 grayscale-[0.6]')}
+                      badge={{ id: 'pro-preview', colour: 'gold', kindSlug: 'professional', label: 'Professional', ribbon: String(professional.year) }} />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-bold">Yearly Professional Certificate {professional.year}</p>
+                      <p className="text-sm text-amber-900/80">
+                        {!professional.member ? `The yearly certificate is for ELTAN members. You have ${professional.count} of the ${professional.required} webinar badges it needs, and they count when you join.`
+                          : professional.count >= professional.required ? 'You have the badges for it. It is on its way.'
+                          : `Earn ${professional.required - professional.count} more webinar badge${professional.required - professional.count === 1 ? '' : 's'} this year to receive it.`}
+                      </p>
+                      <div className="mt-2 flex items-center gap-3">
+                        <div className="h-2 flex-1 overflow-hidden rounded-full bg-white ring-1 ring-amber-200" role="progressbar"
+                          aria-valuemin={0} aria-valuemax={professional.required} aria-valuenow={professional.count}
+                          aria-label="Webinar badges towards the yearly certificate">
+                          <div className="h-full rounded-full bg-[linear-gradient(90deg,#e0a82e,#b8860b)]" style={{ width: `${(professional.count / professional.required) * 100}%` }} />
+                        </div>
+                        <span className="text-sm font-bold text-amber-900">{professional.count}/{professional.required}</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {awards.length > 0 && (
                   <ul className="grid gap-4 sm:grid-cols-2">
-                    {badges.map((b) => (
-                      <li key={b.downloadUrl} className="rounded-2xl bg-stone-50 p-4">
+                    {awards.map((a) => (
+                      <li key={a.id} className="rounded-2xl bg-[linear-gradient(160deg,#fffdf5,#ffffff)] p-4 ring-1 ring-amber-200">
                         <div className="flex items-center gap-4">
-                          <Medallion year={b.year} />
+                          <AppLink href={a.url} className="shrink-0 transition hover:scale-105"><EventBadge badge={a} className="size-20" /></AppLink>
                           <div className="min-w-0">
-                            <p className="font-bold leading-snug">{b.title}</p>
-                            <p className="text-sm text-stone-500">{b.certificateTitle}{b.cpdHours ? ` · ${b.cpdHours} CPD hour${b.cpdHours === 1 ? '' : 's'}` : ''}</p>
+                            <AppLink href={a.url} className="font-bold leading-snug hover:text-brand-700">{a.title}</AppLink>
+                            <p className="text-sm text-stone-500">
+                              {a.kindSlug === 'professional' ? `${a.webinarCount} webinars${a.cpdHours ? ` · ${a.cpdHours} CPD hours` : ''}` : (a.citation || a.kind)}
+                            </p>
                           </div>
                         </div>
                         <div className="mt-4 flex flex-wrap gap-2">
-                          <ButtonLink href={b.downloadUrl} size="sm"><Download className="size-4" aria-hidden />Certificate</ButtonLink>
-                          <ButtonLink href={b.linkedinUrl} size="sm" variant="secondary" external>Add to LinkedIn <ExternalLink className="size-3.5" aria-hidden /></ButtonLink>
-                          <ButtonLink href={b.verifyUrl} size="sm" variant="ghost" external><ShieldCheck className="size-4" aria-hidden />Verify</ButtonLink>
+                          <ButtonLink href={a.downloadUrl} size="sm"><Download className="size-4" aria-hidden />Certificate</ButtonLink>
+                          <ButtonLink href={a.linkedinUrl} size="sm" variant="secondary" external>Add to LinkedIn <ExternalLink className="size-3.5" aria-hidden /></ButtonLink>
+                          <ButtonLink href={a.url} size="sm" variant="ghost"><Share2 className="size-4" aria-hidden />Share</ButtonLink>
                         </div>
                       </li>
                     ))}
                   </ul>
                 )}
+              </Panel>
+            )}
+
+            {(badges.length > 0 || lockedBadges > 0 || registrations.length > 0 || webinarProgress) && (
+              <Panel title="My badges and events" icon={Medal} action={<PanelLink href={links.events}>Find events</PanelLink>}>
+                {webinarProgress && <WebinarYear progress={webinarProgress} className="mb-5 rounded-2xl bg-stone-50 p-4" />}
+                {lockedBadges > 0 && (
+                  <Notice tone="brand" icon={Medal} title={`${lockedBadges} badge${lockedBadges === 1 ? ' is' : 's are'} waiting for you`}
+                    action={<ButtonLink href={links.subscribe} size="sm">{membership || latest ? 'Renew membership' : 'Become a member'}</ButtonLink>}>
+                    Badges are shown on the dashboard and eProfile for ELTAN members. Your attendance is kept: they appear the moment your membership is confirmed. Your certificates are below.
+                  </Notice>
+                )}
+                {badges.length > 0 ? (
+                  <ul className="grid gap-4 sm:grid-cols-2">
+                    {badges.map((b) => (
+                      <li key={b.id} className="rounded-2xl p-4 ring-1 ring-line">
+                        <div className="flex items-center gap-4">
+                          <AppLink href={b.url} className="shrink-0 transition hover:scale-105"><EventBadge badge={b} className="size-20" /></AppLink>
+                          <div className="min-w-0">
+                            <AppLink href={b.url} className="font-bold leading-snug hover:text-brand-700">{b.title}</AppLink>
+                            <p className="text-sm text-stone-500">{b.kind} · {formatDate(b.held, { month: 'long', year: 'numeric' })}{b.cpdHours ? ` · ${b.cpdHours} CPD hour${b.cpdHours === 1 ? '' : 's'}` : ''}</p>
+                          </div>
+                        </div>
+                        <div className="mt-4 flex flex-wrap gap-2">
+                          <ButtonLink href={b.downloadUrl} size="sm"><Download className="size-4" aria-hidden />Certificate</ButtonLink>
+                          <ButtonLink href={b.linkedinUrl} size="sm" variant="secondary" external>Add to LinkedIn <ExternalLink className="size-3.5" aria-hidden /></ButtonLink>
+                          <ButtonLink href={b.url} size="sm" variant="ghost"><Share2 className="size-4" aria-hidden />Share badge</ButtonLink>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : webinarProgress && !lockedBadges && (
+                  <p className="text-sm text-stone-500">Attend an ELTAN webinar and complete its short activity to earn your first badge. Badges appear here and on your eProfile.</p>
+                )}
                 {registrations.length > 0 && (
-                  <ul className={cx('divide-y divide-line', badges.length > 0 && 'mt-4')}>
+                  <ul className={cx('divide-y divide-line', (badges.length > 0 || lockedBadges > 0) && 'mt-4')}>
                     {registrations.map((r) => (
                       <li key={r.url} className="flex items-center gap-3 py-3">
                         <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-600"><Ticket className="size-4.5" aria-hidden /></span>
@@ -321,7 +369,8 @@ export default function Dashboard({
                           <AppLink href={r.url} className="block truncate font-semibold hover:text-brand-700">{r.title}</AppLink>
                           <p className="text-sm text-stone-500">{formatDate(r.date)}{r.ticket && <> · Ticket <span className="font-mono">{r.ticket}</span></>}</p>
                         </div>
-                        {r.activity === 'done' && <Badge tone="live">Activity done</Badge>}
+                        {r.certificateUrl && <ButtonLink href={r.certificateUrl} size="sm" variant="secondary"><Download className="size-4" aria-hidden />Certificate</ButtonLink>}
+                        {!r.certificateUrl && r.activity === 'done' && <Badge tone="live">Activity done</Badge>}
                         {r.activity === 'open' && <Badge>Activity open</Badge>}
                       </li>
                     ))}

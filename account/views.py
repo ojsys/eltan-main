@@ -173,7 +173,9 @@ def member_search(request):
     from frontend.inertia import render_page
 
     query = (request.GET.get('query') or '').strip()
-    results, too_short = [], False
+    from membership.access import has_member_access, is_current_member
+
+    results, too_short, name_search_locked = [], False, False
     if query:
         users = CustomUser.objects.filter(is_active=True)
         digits = query.lstrip('#0') if query.lstrip('#').isdigit() else ''
@@ -183,6 +185,9 @@ def member_search(request):
             users = users.filter(eltan_number=digits)
         elif len(query) < 3:
             users, too_short = users.none(), True
+        elif not has_member_access(request.user):
+            # Anyone may check one person by ELTAN number or email; browsing by name is for members.
+            users, name_search_locked = users.none(), True
         else:
             words = query.split()
             condition = Q()
@@ -192,11 +197,11 @@ def member_search(request):
         results = [{
             'name': f'{u.first_name} {u.last_name}'.strip() or 'ELTAN member',
             'eltanNumber': u.eltan_number or '',
-            'active': bool(u.is_subscribed),
+            'active': is_current_member(u),
         } for u in users.order_by('last_name', 'first_name')[:20]]
     return render_page(request, 'Member/Search', {
-        'query': query, 'results': results, 'tooShort': too_short,
-        'joinUrl': reverse('register'),
+        'query': query, 'results': results, 'tooShort': too_short, 'nameSearchLocked': name_search_locked,
+        'joinUrl': reverse('register'), 'subscribeUrl': reverse('subscribe'),
     }, title='Verify a member', noindex=bool(query))
 
 

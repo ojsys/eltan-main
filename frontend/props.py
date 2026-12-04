@@ -33,6 +33,7 @@ def _user(request):
     user = request.user
     if not user.is_authenticated:
         return None
+    from membership.access import has_member_access
     from profiles.services import unread_count
 
     name = user.get_full_name() or user.email
@@ -49,6 +50,7 @@ def _user(request):
         'initials': initials,
         'photo': photo,
         'isStaff': user.is_staff,
+        'isMember': has_member_access(user),
         'unread': unread_count(user),
     }
 

@@ -1,6 +1,8 @@
 import logging
+from urllib.parse import urlencode
 
 from django.contrib import messages
+from django.db import models
 from django.contrib.auth.decorators import permission_required
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -12,9 +14,9 @@ from django.views.decorators.http import require_POST
 
 from membership.models import Events
 
-from . import certificates, services
+from . import badges, certificates, services
 from .forms import ActivityForm, RegistrationForm, ResendLinkForm
-from .models import EventCertificate, EventRegistration, EventSetup
+from .models import AwardCertificate, EventCertificate, EventRegistration, EventSetup
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +260,7 @@ def _registration_page(request, registration, setup, certificate, form):
             'downloadUrl': reverse('events:download_certificate', args=[token]),
             'linkedinUrl': certificates.linkedin_url(certificate, verify_url),
             'verifyUrl': verify_url,
+            'badge': badges.badge(valid_certificate) if badges.on_show(badges.holder_of(valid_certificate)) else None,
         } if valid_certificate else None,
         'revoked': bool(certificate and certificate.is_revoked),
         'activity': activity,
@@ -332,6 +335,104 @@ def verify_certificate(request, certificate_id):
     return _verify_page(request, certificate, certificate_id)
 
 
+def badge(request, certificate_id):
+    """Public: a badge someone earned, the page they share.
+
+    It says no more than the certificate's verification page already does —
+    the name, the event, the date — and links to the holder's eProfile only
+    when that profile shows its certificates to everyone.
+    """
+    certificate = (
+        EventCertificate.objects.select_related('registration__event__setup__event_type', 'registration__user')
+        .filter(certificate_id__iexact=(certificate_id or '').strip(), is_revoked=False).first()
+    )
+    if certificate is None:
+        return _award_badge(request, certificate_id)
+    registration = certificate.registration
+    holder = badges.holder_of(certificate)
+    is_holder = request.user.is_authenticated and (
+        registration.user_id == request.user.pk or registration.email == (request.user.email or '').lower()
+    )
+    if not badges.on_show(holder):
+        return _badge_not_on_show(request, is_holder)
+    profile_url = _holder_profile_url(holder)
+    page_url = request.build_absolute_uri(certificate.get_badge_url())
+    data = badges.badge(certificate)
+    return render_page(request, 'Events/Badge', {
+        'badge': data,
+        'holder': {'name': certificate.participant_name, 'profileUrl': profile_url},
+        'issuedAt': certificate.issued_at,
+        'isHolder': is_holder,
+        'shareUrl': page_url,
+        'linkedinShareUrl': 'https://www.linkedin.com/sharing/share-offsite/?' + urlencode({'url': page_url}),
+        'linkedinAddUrl': certificates.linkedin_url(
+            certificate, request.build_absolute_uri(certificate.get_verify_url()),
+        ) if is_holder else None,
+        'dashboardUrl': reverse('dash') if is_holder else None,
+    }, title=f'{certificate.participant_name} earned the {data["label"]} badge',
+        description=f'{certificate.participant_name} took part in {certificate.event_title}, an ELTAN {data["kind"].lower()}.',
+        image=request.build_absolute_uri(data['image']) if data['image'] else None, noindex=True)
+
+
+def _badge_not_on_show(request, is_holder):
+    """Badges are shown for members. The holder is told how to show it; anyone else finds nothing."""
+    if is_holder:
+        from membership.access import members_only_page
+        return members_only_page(request, 'badges')
+    raise Http404('There is no such badge.')
+
+
+def _holder_profile_url(user):
+    profile = getattr(user, 'profile', None) if user else None
+    if profile and profile.username and profile.is_visible and profile.certificates_visibility == 'public':
+        return profile.get_absolute_url()
+    return None
+
+
+def _award_badge(request, certificate_id):
+    award_certificate = (
+        AwardCertificate.objects.select_related('award', 'user')
+        .filter(certificate_id__iexact=(certificate_id or '').strip(), is_revoked=False).first()
+    )
+    if award_certificate is None:
+        raise Http404('There is no such badge.')
+    is_holder = request.user.is_authenticated and (
+        award_certificate.user_id == request.user.pk or award_certificate.email == (request.user.email or '').lower()
+    )
+    if not badges.on_show(badges.holder_of(award_certificate)):
+        return _badge_not_on_show(request, is_holder)
+    page_url = request.build_absolute_uri(award_certificate.get_badge_url())
+    data = badges.award_badge(award_certificate)
+    return render_page(request, 'Events/Badge', {
+        'badge': data,
+        'award': {'description': award_certificate.award.description, 'professional': award_certificate.award.is_professional,
+                  'year': award_certificate.award.year},
+        'holder': {'name': award_certificate.recipient_name, 'profileUrl': _holder_profile_url(award_certificate.user)},
+        'issuedAt': award_certificate.issued_at,
+        'isHolder': is_holder,
+        'shareUrl': page_url,
+        'linkedinShareUrl': 'https://www.linkedin.com/sharing/share-offsite/?' + urlencode({'url': page_url}),
+        'linkedinAddUrl': certificates.linkedin_url(
+            award_certificate, request.build_absolute_uri(award_certificate.get_verify_url()),
+        ) if is_holder else None,
+        'downloadUrl': award_certificate.get_download_url() if is_holder else None,
+        'dashboardUrl': reverse('dash') if is_holder else None,
+    }, title=f'{award_certificate.recipient_name}: {data["title"]}',
+        description=f'{award_certificate.recipient_name} holds the ELTAN {data["title"]}.',
+        image=request.build_absolute_uri(data['image']) if data['image'] else None, noindex=True)
+
+
+def download_award(request, token):
+    certificate = AwardCertificate.from_token(token)
+    if certificate is None or certificate.is_revoked:
+        raise Http404('There is no such certificate.')
+    pdf = certificates.render_award(certificate, request.build_absolute_uri(certificate.get_verify_url()))
+    AwardCertificate.objects.filter(pk=certificate.pk).update(download_count=models.F('download_count') + 1)
+    response = HttpResponse(pdf, content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="{certificates.filename(certificate)}"'
+    return response
+
+
 def _verify_page(request, certificate, certificate_id, lookup=False):
     if lookup:
         result = None
@@ -342,11 +443,28 @@ def _verify_page(request, certificate, certificate_id, lookup=False):
             'event': certificate.event_title, 'eventUrl': reverse('events:detail', args=[event.pk]) if event.is_published else None,
             'held': event.event_date, 'cpdHours': float(certificate.cpd_hours) if certificate.cpd_hours else None,
             'issuedAt': certificate.issued_at, 'certificateTitle': certificate.certificate_title,
+            'badge': badges.badge(certificate) if badges.on_show(badges.holder_of(certificate)) else None,
         }
     elif certificate:
         result = {'state': 'revoked', 'id': certificate.certificate_id}
     else:
-        result = {'state': 'missing', 'id': certificate_id}
+        award_certificate = (
+            AwardCertificate.objects.select_related('award')
+            .filter(certificate_id__iexact=(certificate_id or '').strip()).first()
+        )
+        if award_certificate and not award_certificate.is_revoked:
+            data = badges.award_badge(award_certificate)
+            result = {
+                'state': 'valid', 'kind': 'award', 'id': award_certificate.certificate_id,
+                'name': award_certificate.recipient_name, 'event': data['title'], 'eventUrl': None,
+                'held': None, 'cpdHours': data['cpdHours'], 'issuedAt': award_certificate.issued_at,
+                'certificateTitle': award_certificate.subject or data['kind'],
+                'badge': data if badges.on_show(badges.holder_of(award_certificate)) else None,
+            }
+        elif award_certificate:
+            result = {'state': 'revoked', 'id': award_certificate.certificate_id}
+        else:
+            result = {'state': 'missing', 'id': certificate_id}
     return render_page(request, 'Events/Verify', {'result': result, 'lookupUrl': reverse('events:verify_lookup')},
                        title='Verify an event certificate')
 

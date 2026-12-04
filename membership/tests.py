@@ -558,9 +558,13 @@ class CommunityPagesTests(TestCase):
         cls.open_resource = Resource.objects.create(title='Lesson plans', file=ContentFile(b'zip', name='plans.zip'))
         cls.members_only = Resource.objects.create(title='Exam bank', is_public=False, file=ContentFile(b'zip', name='bank.zip'))
 
-    def test_joining_a_sig_takes_a_post(self):
+    def test_joining_a_sig_takes_a_post_and_a_membership(self):
+        from .testing import make_current_member
         self.client.force_login(self.member)
         url = reverse('join_sig', args=[self.sig.pk])
+        self.client.post(url)
+        self.assertFalse(self.sig.is_member(self.member))
+        make_current_member(self.member)
         self.assertEqual(self.client.get(url).status_code, 405)
         self.client.post(url)
         self.assertTrue(self.sig.is_member(self.member))
@@ -598,8 +602,8 @@ class CommunityPagesTests(TestCase):
         listing = self.client.get(reverse('resource')).inertia['props']['resources']
         self.assertFalse({r['title']: r for r in listing}['Exam bank']['canDownload'])
 
-        self.member.is_subscribed = True
-        self.member.save(update_fields=['is_subscribed'])
+        from .testing import make_current_member
+        make_current_member(self.member)
         self.client.force_login(self.member)
         self.assertEqual(self.client.post(url, details).status_code, 200)
 

@@ -4,5 +4,6 @@
 {% block body %}
 <p style="margin:0 0 16px;">Thank you for attending. Your <strong>{{ certificate.certificate_title }}</strong> for {{ certificate.event_title }} is attached to this email as a PDF.</p>
 <p style="margin:0 0 16px;">Certificate ID: <strong>{{ certificate.certificate_id }}</strong>. Anyone can confirm it is genuine at <a href="{{ verify_url }}" style="color:#C5630C;">{{ verify_url }}</a> or by scanning the QR code on the certificate. You can download it again and add it to your LinkedIn profile from your registration page.</p>
+{% if badge_url %}<p style="margin:0 0 16px;">You have also earned this event's badge. It is on your ELTAN dashboard and eProfile, and you can share it from <a href="{{ badge_url }}" style="color:#C5630C;">{{ badge_url }}</a>.</p>{% else %}<p style="margin:0 0 16px;">ELTAN members also get a badge for every webinar on their dashboard and eProfile, and nine in a year earn the Yearly Professional Certificate. Your attendance is kept: <a href="{{ subscribe_url }}" style="color:#C5630C;">become a member</a> and it counts.</p>{% endif %}
 {% endblock %}
 {% block button %}Open my registration{% endblock %}

@@ -11,6 +11,8 @@ from django.views.decorators.http import require_POST
 
 from . import sources
 from .forms import AchievementForm, ProfileForm
+from membership.access import has_member_access, members_only
+
 from .models import Achievement, PortfolioProfile, PortfolioSettings, has_premium
 from frontend.inertia import form_errors, render_page
 
@@ -60,7 +62,7 @@ def _upload_allowance(user):
     return max(0, limit - user.achievements.count())
 
 
-@login_required
+@members_only('portfolio')
 def overview(request):
     user = request.user
     profile = _profile(user)
@@ -96,7 +98,7 @@ def overview(request):
     }, title='My portfolio')
 
 
-@login_required
+@members_only('portfolio')
 def add(request):
     allowance = _upload_allowance(request.user)
     if allowance == 0:
@@ -113,7 +115,7 @@ def add(request):
     return _achievement_page(request, form)
 
 
-@login_required
+@members_only('portfolio')
 def edit(request, pk):
     achievement = get_object_or_404(Achievement, pk=pk, user=request.user)
     old_evidence = achievement.evidence.name if achievement.evidence else ''
@@ -178,7 +180,7 @@ def evidence(request, pk):
     )
 
 
-@login_required
+@members_only('portfolio')
 def settings_view(request):
     profile = _profile(request.user)
     form = ProfileForm(request.POST or None, instance=profile)
@@ -197,7 +199,7 @@ def settings_view(request):
     }, title='Portfolio settings')
 
 
-@login_required
+@members_only('portfolio')
 @require_POST
 def sharing(request):
     """Turn the public link on or off, or replace it with a new one."""
@@ -230,7 +232,7 @@ def shared(request, token):
     )
     # Sharing lapses with premium: the link stops working rather than showing
     # the record to the world on a plan that no longer includes it.
-    if not has_premium(profile.user):
+    if not has_premium(profile.user) or not has_member_access(profile.user):
         raise Http404()
     entries = sources.entries_for(profile.user, public_only=True)
     member = profile.user
@@ -243,7 +245,7 @@ def shared(request, token):
     }, title=f'{member.first_name} {member.last_name} — Portfolio', noindex=True)
 
 
-@login_required
+@members_only('portfolio')
 def report(request):
     """The period's portfolio as a PDF, for an appraisal file or a promotion panel."""
     if not has_premium(request.user):

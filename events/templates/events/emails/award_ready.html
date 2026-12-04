@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Your {{ certificate.certificate_title }}</title>
+</head>
+<body style="margin:0; padding:0; background-color:#f1f2f4; font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f1f2f4;">
+        <tr><td align="center" style="padding:32px 16px;">
+            <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:600px; max-width:100%; background-color:#ffffff; border-radius:16px; overflow:hidden;">
+                <tr>
+                    <td style="background-color:#1A1A1A; background-image:linear-gradient(120deg,#1A1A1A 0%,#3a2c10 50%,#B8860B 100%); padding:32px 40px 28px;">
+                        <span style="display:inline-block; background-color:#C9A227; color:#ffffff; font-size:15px; font-weight:700; letter-spacing:3px; padding:8px 14px; border-radius:8px;">ELTAN</span>
+                        <h1 style="margin:20px 0 6px; color:#ffffff; font-size:24px; font-weight:700; line-height:1.3;">Congratulations, {{ first_name }}</h1>
+                        <p style="margin:0; color:#f0dfa8; font-size:14px;">{{ certificate.certificate_title }}</p>
+                    </td>
+                </tr>
+                <tr>
+                    <td style="padding:30px 40px 10px; color:#333333; font-size:15px; line-height:1.65;">
+                        {% if certificate.award.is_professional %}
+                        <p style="margin:0 0 16px;">You attended {{ certificate.webinar_count }} ELTAN webinars in {{ certificate.award.year }}{% if certificate.cpd_hours %}, {{ certificate.cpd_hours|floatformat:"-1" }} CPD hours in all{% endif %}, and have earned the <strong>{{ certificate.certificate_title }}</strong>. It is attached to this email as a PDF.</p>
+                        {% else %}
+                        <p style="margin:0 0 16px;">ELTAN has presented you with the <strong>{{ certificate.certificate_title }}</strong>{% if certificate.citation %} {{ certificate.citation }}{% endif %}. Your certificate is attached to this email as a PDF.</p>
+                        {% endif %}
+                        <p style="margin:0 0 16px;">Certificate ID: <strong>{{ certificate.certificate_id }}</strong>. Anyone can confirm it is genuine at <a href="{{ verify_url }}" style="color:#9a6f00;">{{ verify_url }}</a>. Its badge is on your ELTAN dashboard and eProfile, and you can share it from <a href="{{ badge_url }}" style="color:#9a6f00;">{{ badge_url }}</a>.</p>
+                    </td>
+                </tr>
+                <tr>
+                    <td style="padding:8px 40px 32px;">
+                        <a href="{{ download_url }}" style="display:inline-block; background-color:#B8860B; color:#ffffff; font-size:15px; font-weight:700; text-decoration:none; padding:13px 26px; border-radius:999px;">Download my certificate</a>
+                    </td>
+                </tr>
+                <tr>
+                    <td style="background-color:#fafafa; padding:18px 40px; color:#999999; font-size:12px;">&copy; {{ year }} English Language Teachers Association of Nigeria</td>
+                </tr>
+            </table>
+        </td></tr>
+    </table>
+</body>
+</html>

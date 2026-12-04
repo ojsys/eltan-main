@@ -88,12 +88,26 @@ class CertificateTemplate(models.Model):
         return self.name
 
 
+BADGE_COLOURS = [
+    ('orange', 'ELTAN orange'), ('teal', 'Teal'), ('indigo', 'Indigo'),
+    ('rose', 'Rose'), ('emerald', 'Emerald'), ('slate', 'Slate'),
+]
+
+
 class EventType(models.Model):
     """Webinar, Seminar, Training, Conference, Other — the list admins can edit."""
 
     name = models.CharField(max_length=60, unique=True)
     slug = models.SlugField(max_length=60, unique=True)
     order = models.PositiveIntegerField(default=0)
+    badge_colour = models.CharField(
+        max_length=10, choices=BADGE_COLOURS, default='orange',
+        help_text='The colour of the badge attendees of this type of event receive, unless it has its own artwork.',
+    )
+    badge_image = models.ImageField(
+        'Badge artwork', upload_to='event_badges/', blank=True,
+        help_text='Optional: a square image (PNG, at least 400 × 400) used as the badge for every event of this type.',
+    )
     certificate_template = models.ForeignKey(
         CertificateTemplate, on_delete=models.SET_NULL, null=True, blank=True, related_name='event_types',
         help_text='The certificate design used by events of this type, unless an event chooses its own.',
@@ -232,6 +246,19 @@ class EventSetup(models.Model):
     )
     certificate_name_font_size = models.FloatField(
         default=30, help_text='With uploaded artwork: point size of the name on an A4 landscape page.',
+    )
+
+    # --- the badge ----------------------------------------------------------
+    # Everyone with a certificate also holds the event's badge, shown on their
+    # dashboard and eProfile. Without artwork a badge is drawn in the event
+    # type's colour with the event's month and year.
+    badge_image = models.ImageField(
+        'Badge artwork for this event', upload_to='event_badges/', blank=True,
+        help_text="Optional: a square image (PNG, at least 400 × 400). Leave empty to use the event type's badge.",
+    )
+    badge_label = models.CharField(
+        max_length=40, blank=True,
+        help_text='Optional: a short name printed on the drawn badge, e.g. "Assessment". Leave blank to use the event type.',
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -626,6 +653,9 @@ class EventCertificate(models.Model):
     def get_verify_url(self):
         return reverse('events:verify_certificate', args=[self.certificate_id])
 
+    def get_badge_url(self):
+        return reverse('events:badge', args=[self.certificate_id])
+
 
 class CertificateLog(models.Model):
     """Every revoke, restore and reissue, with who did it and why."""
@@ -649,3 +679,178 @@ class CertificateLog(models.Model):
 
     def __str__(self):
         return f'{self.get_action_display()} {self.certificate.certificate_id}'
+
+
+AWARD_TOKEN_SALT = 'events.award'
+
+
+class Award(models.Model):
+    """A certificate ELTAN gives for something other than one event.
+
+    Two kinds. The **Yearly Professional Certificate** is earned, not given: it
+    is issued by itself to anyone holding the set number of webinar badges from
+    one calendar year, and there is one of these awards per year, created the
+    first time someone qualifies (or ahead of time by an admin who wants to set
+    its wording). A **special award** is given by an admin to the people they
+    choose — outstanding service, a competition, a role well done.
+    """
+
+    PROFESSIONAL = 'professional'
+    SPECIAL = 'special'
+    KIND_CHOICES = [(PROFESSIONAL, 'Yearly Professional Certificate'), (SPECIAL, 'Special award')]
+
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default=SPECIAL)
+    title = models.CharField(
+        max_length=120, help_text='Printed as the certificate heading, e.g. "Award for Outstanding Service".',
+    )
+    year = models.PositiveSmallIntegerField(
+        null=True, blank=True,
+        help_text='Yearly Professional Certificate: the year whose webinars count. Special awards: optional.',
+    )
+    required_badges = models.PositiveSmallIntegerField(
+        'Webinar badges required', default=9,
+        help_text='Yearly Professional Certificate only: webinar badges from the year needed to earn it.',
+    )
+    statement = models.CharField(
+        max_length=200, blank=True,
+        help_text='The line under the name. Leave blank for the standard wording.',
+    )
+    description = models.TextField(
+        blank=True, help_text='Shown on the award page, e.g. what it recognises.',
+    )
+    cpd_hours = models.DecimalField(
+        'CPD hours', max_digits=5, decimal_places=1, null=True, blank=True,
+        help_text='Special awards only. The yearly certificate adds up the hours of the webinars behind it.',
+    )
+    certificate_design = models.ForeignKey(
+        CertificateTemplate, on_delete=models.SET_NULL, null=True, blank=True, related_name='awards',
+        help_text='Artwork and signatories. Leave blank for the standard ELTAN design.',
+    )
+    badge_image = models.ImageField(
+        'Badge artwork', upload_to='event_badges/', blank=True,
+        help_text='Optional: a square image (PNG, at least 400 × 400). Leave empty for the gold ELTAN seal.',
+    )
+    badge_label = models.CharField(
+        max_length=40, blank=True, help_text='Optional: a short name printed on the drawn badge, e.g. "Service".',
+    )
+    is_active = models.BooleanField(
+        default=True,
+        help_text='Yearly Professional Certificate: untick to stop issuing it automatically for this year.',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-year', 'kind', 'title']
+        constraints = [
+            models.UniqueConstraint(fields=['kind', 'year'], condition=models.Q(kind='professional'),
+                                    name='one_professional_award_per_year'),
+        ]
+
+    def __str__(self):
+        return f'{self.title} {self.year}' if self.year and self.kind == self.PROFESSIONAL else self.title
+
+    @property
+    def is_professional(self):
+        return self.kind == self.PROFESSIONAL
+
+    @classmethod
+    def professional_for(cls, year):
+        award, _ = cls.objects.get_or_create(
+            kind=cls.PROFESSIONAL, year=year,
+            defaults={'title': 'Yearly Professional Certificate', 'badge_label': 'Professional'},
+        )
+        return award
+
+
+class AwardCertificate(models.Model):
+    """One person's award, with its own verifiable id. Snapshotted like event certificates."""
+
+    award = models.ForeignKey(Award, on_delete=models.PROTECT, related_name='certificates')
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='award_certificates',
+        help_text='The member it is for. Or leave blank and give a name and email.',
+    )
+    recipient_name = models.CharField(max_length=255, blank=True, help_text="Leave blank to use the member's name.")
+    email = models.EmailField(blank=True, help_text="Leave blank to use the member's email.")
+    citation = models.CharField(
+        max_length=300, blank=True,
+        help_text='Special awards: what it is for, printed on the certificate, e.g. "for coordinating the Kano chapter, 2024–2026".',
+    )
+    certificate_id = models.CharField(max_length=40, unique=True, editable=False)
+    # Snapshotted, so verification always reports what was printed.
+    certificate_title = models.CharField(max_length=120, editable=False)
+    statement = models.CharField(max_length=200, editable=False)
+    subject = models.CharField(max_length=300, editable=False)
+    cpd_hours = models.DecimalField(max_digits=6, decimal_places=1, null=True, blank=True, editable=False)
+    webinar_count = models.PositiveSmallIntegerField(null=True, blank=True, editable=False)
+    issued_at = models.DateTimeField(auto_now_add=True)
+    issued_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    download_count = models.PositiveIntegerField(default=0, editable=False)
+    is_revoked = models.BooleanField(default=False, help_text='Tick to withdraw it. Verification will report it as revoked.')
+    revoked_reason = models.CharField(max_length=300, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True, editable=False)
+    emailed_at = models.DateTimeField(null=True, blank=True, editable=False)
+    email_error = models.CharField(max_length=500, blank=True, editable=False)
+
+    class Meta:
+        ordering = ['-issued_at']
+        constraints = [models.UniqueConstraint(fields=['award', 'email'], name='one_award_per_email')]
+
+    def __str__(self):
+        return f'{self.certificate_id} — {self.participant_name}'
+
+    @property
+    def participant_name(self):
+        return self.recipient_name
+
+    @property
+    def event_title(self):
+        """What the PDF metadata and LinkedIn call the subject."""
+        return self.subject
+
+    def save(self, *args, **kwargs):
+        if self.user_id:
+            self.recipient_name = self.recipient_name or self.user.get_full_name() or self.user.email
+            self.email = self.email or self.user.email
+        self.email = (self.email or '').strip().lower()
+        if not self.certificate_title:
+            self.certificate_title = self.award.title
+        if not self.statement:
+            self.statement = self.award.statement or (
+                'has completed the ELTAN professional development programme, attending' if self.award.is_professional
+                else 'is presented with this award'
+            )
+        if not self.subject:
+            self.subject = self.citation or (str(self.award.year) if self.award.year else '')
+        if self.cpd_hours is None and not self.award.is_professional:
+            self.cpd_hours = self.award.cpd_hours
+        if not self.certificate_id:
+            prefix = 'ELTAN-PRO' if self.award.is_professional else 'ELTAN-AWD'
+            while True:
+                candidate = _readable_code(prefix)
+                if not AwardCertificate.objects.filter(certificate_id=candidate).exists():
+                    break
+            self.certificate_id = candidate
+        super().save(*args, **kwargs)
+
+    @property
+    def token(self):
+        """The download link's credential, as for event registrations: the recipient may have no account."""
+        return Signer(salt=AWARD_TOKEN_SALT).sign(str(self.pk))
+
+    @classmethod
+    def from_token(cls, token):
+        try:
+            pk = Signer(salt=AWARD_TOKEN_SALT).unsign(token)
+        except BadSignature:
+            return None
+        return cls.objects.select_related('award').filter(pk=pk).first()
+
+    def get_download_url(self):
+        return reverse('events:download_award', args=[self.token])
+
+    def get_badge_url(self):
+        return reverse('events:badge', args=[self.certificate_id])
+
+    def get_verify_url(self):
+        return reverse('events:verify_certificate', args=[self.certificate_id])

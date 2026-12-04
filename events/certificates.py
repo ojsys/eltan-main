@@ -196,16 +196,39 @@ def _metadata(writer, certificate):
 
 
 def _house_certificate(certificate, verify_url, template=None):
+    event = certificate.event
+    details = [dateformat.format(event.event_date, 'j F Y')]
+    if event.event_end_date and event.event_end_date != event.event_date:
+        details[0] = (
+            f"{dateformat.format(event.event_date, 'j F')} – "
+            f"{dateformat.format(event.event_end_date, 'j F Y')}"
+        )
+    if event.event_location:
+        details.append(event.event_location)
+    if certificate.cpd_hours:
+        details.append(_hours(certificate.cpd_hours))
+    return _draw(certificate, verify_url, template,
+                 statement=(template.statement if template else '') or DEFAULT_STATEMENT,
+                 subject=certificate.event_title, details=details)
+
+
+def _hours(value):
+    hours = format(value.normalize(), 'f')
+    return f'{hours} CPD hour{"" if hours == "1" else "s"}'
+
+
+def _draw(certificate, verify_url, template, *, statement, subject, details, accent=ORANGE):
+    """The house design: frame, mark, title, name, what it is for, details, signatures, id and QR."""
     width, height = landscape(A4)
     out = io.BytesIO()
     sheet = canvas.Canvas(out, pagesize=(width, height))
     sheet.setTitle(f'{certificate.certificate_title} — {certificate.participant_name}')
     sheet.setAuthor(f'{ORGANISATION} (ELTAN)')
-    sheet.setSubject(certificate.event_title)
+    sheet.setSubject(subject or certificate.certificate_title)
     centre = width / 2
 
-    # Frame: an orange band, a fine navy rule inside it.
-    sheet.setStrokeColorRGB(*ORANGE)
+    # Frame: a coloured band, a fine navy rule inside it.
+    sheet.setStrokeColorRGB(*accent)
     sheet.setLineWidth(9)
     sheet.rect(18, 18, width - 36, height - 36)
     sheet.setStrokeColorRGB(*NAVY)
@@ -223,9 +246,10 @@ def _house_certificate(certificate, verify_url, template=None):
 
     y -= 52
     sheet.setFillColorRGB(*NAVY)
-    sheet.setFont('EvtSerifBold', 32)
+    title_size = _fit(certificate.certificate_title, 'EvtSerifBold', 32, width - 160)
+    sheet.setFont('EvtSerifBold', title_size)
     sheet.drawCentredString(centre, y, certificate.certificate_title)
-    sheet.setFillColorRGB(*ORANGE)
+    sheet.setFillColorRGB(*accent)
     sheet.rect(centre - 40, y - 16, 80, 2.5, stroke=0, fill=1)
 
     y -= 46
@@ -242,29 +266,19 @@ def _house_certificate(certificate, verify_url, template=None):
     y -= 34
     sheet.setFillColorRGB(*INK)
     sheet.setFont('EvtSerif', 12.5)
-    sheet.drawCentredString(centre, y, (template.statement if template else '') or DEFAULT_STATEMENT)
+    sheet.drawCentredString(centre, y, statement)
     y -= 24
-    sheet.setFillColorRGB(*NAVY)
-    sheet.setFont('EvtSerifBold', 15)
-    for line in simpleSplit(certificate.event_title, 'EvtSerifBold', 15, width - 240)[:2]:
-        sheet.drawCentredString(centre, y, line)
-        y -= 20
+    if subject:
+        sheet.setFillColorRGB(*NAVY)
+        sheet.setFont('EvtSerifBold', 15)
+        for line in simpleSplit(subject, 'EvtSerifBold', 15, width - 240)[:2]:
+            sheet.drawCentredString(centre, y, line)
+            y -= 20
 
-    event = certificate.event
-    details = [dateformat.format(event.event_date, 'j F Y')]
-    if event.event_end_date and event.event_end_date != event.event_date:
-        details[0] = (
-            f"{dateformat.format(event.event_date, 'j F')} – "
-            f"{dateformat.format(event.event_end_date, 'j F Y')}"
-        )
-    if event.event_location:
-        details.append(event.event_location)
-    if certificate.cpd_hours:
-        hours = format(certificate.cpd_hours.normalize(), 'f')
-        details.append(f'{hours} CPD hour{"" if hours == "1" else "s"}')
-    sheet.setFillColorRGB(*INK)
-    sheet.setFont('EvtSans', 10)
-    sheet.drawCentredString(centre, y - 2, '   ·   '.join(details))
+    if details:
+        sheet.setFillColorRGB(*INK)
+        sheet.setFont('EvtSans', 10)
+        sheet.drawCentredString(centre, y - 2, '   ·   '.join(details))
 
     _signatures(sheet, width, template)
     _print_reference(sheet, certificate, verify_url, 48, 50)
@@ -273,6 +287,27 @@ def _house_certificate(certificate, verify_url, template=None):
     sheet.showPage()
     sheet.save()
     return out.getvalue()
+
+
+GOLD = (0xB8 / 255, 0x86 / 255, 0x0B / 255)
+
+
+def render_award(certificate, verify_url=''):
+    """A Yearly Professional Certificate or special award as PDF bytes."""
+    _fonts()
+    template = certificate.award.certificate_design
+    if template and template.artwork:
+        artwork = Artwork(template.artwork, template.name_x, template.name_baseline,
+                          template.name_max_width, template.name_font_size)
+        try:
+            return _onto_artwork(certificate, artwork, verify_url)
+        except Exception:                                # noqa: BLE001
+            logger.exception('Uploaded artwork failed for award %s', certificate.award_id)
+    details = [dateformat.format(certificate.issued_at, 'j F Y')]
+    if certificate.cpd_hours:
+        details.append(_hours(certificate.cpd_hours))
+    return _draw(certificate, verify_url, template, statement=certificate.statement,
+                 subject=certificate.subject, details=details, accent=GOLD)
 
 
 def _signatures(sheet, width, template=None):
