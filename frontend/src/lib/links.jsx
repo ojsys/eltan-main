@@ -33,7 +33,7 @@ const REACT_PAGES = [
   /^\/members\/(me\/privacy\/|me\/edit\/|report\/\w+\/\d+\/)$/,
   /^\/jeltan\/(about\/|editorial-board\/|author-guidelines\/|policies\/|issues\/([\w-]+\/)?|articles\/[\w-]+\/|search\/|submit\/|my-submissions\/|submissions\/\d+\/(revise\/|resubmit\/|proof\/)?|review\/[^/]+\/)?$/,
   /^\/jeltan\/editor\/(submissions\/\d+\/(screen\/|copyedit\/|proof\/|invite\/|publish\/)?|portal\/|issues\/(new\/|\d+\/)?|articles\/(new\/|from-document\/|import\/([0-9a-f-]+\/)?|\d+\/(edit\/|generated\/))?)?$/,
-  /^\/events\/(\d+\/(check-in\/)?|r\/[^/]+\/|certificates\/verify\/([^/]+\/)?)$/,
+  /^\/events\/(\d+\/(check-in\/)?|r\/[^/]+\/|certificates\/verify\/([^/]+\/)?|badges\/[^/]+\/)$/,
 ]
 
 export function isReactPage(href) {

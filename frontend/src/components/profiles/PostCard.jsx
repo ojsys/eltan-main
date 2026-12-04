@@ -189,7 +189,7 @@ export default function PostCard({ post: initial, reactionKinds, fullThread = fa
         </div>
       )}
 
-      {auth.user ? (
+      {auth.user?.isMember ? (
         <div className="mx-2 mt-2 grid grid-cols-3 border-t border-line pt-1 sm:mx-3">
           <div className="relative" onMouseLeave={() => setPicker(false)}>
             {picker && (
@@ -218,6 +218,10 @@ export default function PostCard({ post: initial, reactionKinds, fullThread = fa
             <Share2 className="size-4.5" />{note || 'Share'}
           </button>
         </div>
+      ) : auth.user ? (
+        <a href="/subscribe/" className="mx-3 mt-2 flex items-center justify-center gap-2 border-t border-line py-3 text-sm font-semibold text-stone-600 hover:text-brand-700">
+          <Lock className="size-4" aria-hidden />Reacting and commenting are for ELTAN members · Subscribe
+        </a>
       ) : (
         <a href={`/accounts/login/?next=${encodeURIComponent(post.url)}`} className="mx-3 mt-2 flex items-center justify-center gap-2 border-t border-line py-3 text-sm font-semibold text-stone-600 hover:text-brand-700">
           <LogIn className="size-4" />Sign in to react and comment
@@ -229,7 +233,7 @@ export default function PostCard({ post: initial, reactionKinds, fullThread = fa
           <AppLink href={`${post.url}#comments`} className="block text-sm font-semibold text-stone-500 hover:text-brand-700">View all {post.commentTotal} comments</AppLink>
         )}
         {post.comments.map((c) => <Comment key={c.id} comment={c} onDelete={removeComment} />)}
-        {auth.user && (
+        {auth.user?.isMember && (
           <form onSubmit={send} className="flex items-start gap-2.5 pt-1">
             <Avatar person={{ initials: auth.user.initials, photo: auth.user.photo }} size="xs" />
             <div className="flex flex-1 items-end rounded-2xl bg-white ring-1 ring-stone-300 focus-within:ring-2 focus-within:ring-brand-500">

@@ -10,6 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from account.models import CustomUser
+from membership.testing import make_current_member
 from events import services as event_services
 from events.models import EventRegistration, EventSetup
 from journal.models import Article, ArticleAuthor
@@ -37,6 +38,7 @@ class PortfolioTestCase(TestCase):
         self.member = CustomUser.objects.create_user(
             email='ngozi@example.com', password='pw-for-tests-only', first_name='Ngọzị', last_name='Okafor',
         )
+        make_current_member(self.member)
         self.client.force_login(self.member)
 
     def add_achievement(self, user=None, **fields):
@@ -165,9 +167,9 @@ class UploadTests(PortfolioTestCase):
         achievement = self.add_achievement(
             evidence=SimpleUploadedFile('cert.pdf', b'%PDF-1.4 x', content_type='application/pdf'),
         )
-        other = CustomUser.objects.create_user(
+        other = make_current_member(CustomUser.objects.create_user(
             email='other@example.com', password='pw-for-tests-only', first_name='A', last_name='B',
-        )
+        ))
         self.client.force_login(other)
         self.assertEqual(self.client.get(reverse('portfolio:evidence', args=[achievement.pk])).status_code, 404)
         self.assertEqual(self.client.get(reverse('portfolio:edit', args=[achievement.pk])).status_code, 404)
@@ -199,7 +201,8 @@ class SharingTests(PortfolioTestCase):
         page = self.client.get(profile.get_share_url())
         self.assertContains(page, 'noindex')
         entries = page.inertia['props']['entries']
-        self.assertEqual([entry['title'] for entry in entries], ['Shown course'])
+        # The membership is in the record too (an ELTAN entry, always public).
+        self.assertEqual([entry['title'] for entry in entries if entry['category'] != 'membership'], ['Shown course'])
         # Nothing that leads to the member's files or edit pages.
         self.assertEqual({(entry['evidenceUrl'], entry['editUrl']) for entry in entries}, {(None, None)})
 

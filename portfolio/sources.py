@@ -138,6 +138,23 @@ def _articles(user):
     ]
 
 
+def _awards(user):
+    from events.awards import awards_for
+
+    return [
+        Entry(
+            title=certificate.certificate_title + (
+                f' {certificate.award.year}' if certificate.award.is_professional and certificate.award.year else ''),
+            category=Achievement.AWARD, when=timezone.localtime(certificate.issued_at).date(), provider=ELTAN,
+            # The yearly certificate's hours are its webinars' hours, already counted once.
+            cpd_hours=None if certificate.award.is_professional else certificate.cpd_hours, verified=True,
+            description=certificate.subject or certificate.statement,
+            link=certificate.get_verify_url(), source='award', event_url=certificate.get_badge_url(),
+        )
+        for certificate in awards_for(user)
+    ]
+
+
 def _self_reported(user):
     return [
         Entry(
@@ -150,13 +167,13 @@ def _self_reported(user):
     ]
 
 
-SOURCES = [_events, _conferences, _memberships, _articles, _self_reported]
+SOURCES = [_awards, _events, _conferences, _memberships, _articles, _self_reported]
 
 
 def eltan_certificates(user):
     """ELTAN-issued event and conference certificates, newest first — for the public profile."""
     entries = []
-    for source in (_events, _conferences):
+    for source in (_awards, _events, _conferences):
         try:
             entries.extend(source(user))
         except Exception:                                # noqa: BLE001 - see module docstring

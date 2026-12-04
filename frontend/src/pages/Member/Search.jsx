@@ -4,7 +4,7 @@ import { BadgeCheck, CircleSlash, Search as SearchIcon, UserPlus } from 'lucide-
 import { Badge, Button, ButtonLink, Card, Container, EmptyState, PageHero } from '../../components/ui'
 
 /* Public: check whether someone is an ELTAN member. Never shows email addresses. */
-export default function Search({ query, results, tooShort, joinUrl }) {
+export default function Search({ query, results, tooShort, nameSearchLocked, joinUrl, subscribeUrl }) {
   const [q, setQ] = useState(query)
   return (
     <>
@@ -18,7 +18,9 @@ export default function Search({ query, results, tooShort, joinUrl }) {
         </form>
       </PageHero>
       <Container size="md" className="py-10">
-        {query && (tooShort ? <p className="text-stone-600">Type at least three letters of a name, an ELTAN number, or a full email address.</p>
+        {query && (nameSearchLocked ? (
+          <p className="text-stone-600">Searching by name is for ELTAN members. Anyone can check a person by their ELTAN number or full email address. <a href={subscribeUrl} className="font-semibold text-brand-700 hover:underline">Become a member</a></p>
+        ) : tooShort ? <p className="text-stone-600">Type at least three letters of a name, an ELTAN number, or a full email address.</p>
           : results.length ? (
             <>
               <p className="mb-3 text-sm text-stone-500">{results.length === 20 ? 'The first 20 matches' : `${results.length} match${results.length === 1 ? '' : 'es'}`} for “{query}”</p>

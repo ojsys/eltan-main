@@ -335,14 +335,26 @@ class MemberSearchTests(TestCase):
         cls.ada = CustomUser.objects.create_user(email='ada.obi@example.com', password='x', first_name='Ada', last_name='Obi', gender='Female')
         cls.ada.is_subscribed = True
         cls.ada.save()
+        from membership.testing import make_current_member
+        make_current_member(cls.ada)
 
     def search(self, query):
         return self.client.get(reverse('member_search'), {'query': query}).inertia['props']
 
     def test_a_name_finds_the_member_without_their_email(self):
+        from membership.testing import make_current_member
+        searcher = make_current_member(User.objects.create_user(
+            email='searcher@example.com', password='x', first_name='Sade', last_name='Ola', gender='Female'))
+        self.client.force_login(searcher)
         props = self.search('Ada Obi')
         self.assertEqual(props['results'], [{'name': 'Ada Obi', 'eltanNumber': self.ada.eltan_number or '', 'active': True}])
         self.assertNotIn('ada.obi@example.com', str(props))
+
+    def test_searching_by_name_is_for_members_but_exact_checks_are_public(self):
+        props = self.search('Ada Obi')
+        self.assertTrue(props['nameSearchLocked'])
+        self.assertEqual(props['results'], [])
+        self.assertEqual(len(self.search('ada.obi@example.com')['results']), 1)
 
     def test_an_email_must_be_given_in_full(self):
         self.assertEqual(self.search('@example.com')['results'], [])

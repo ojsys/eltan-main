@@ -43,12 +43,8 @@ class NetworkError(Exception):
 # --- who is looking ------------------------------------------------------------
 
 def is_current_member(user):
-    if not user or not user.is_authenticated:
-        return False
-    today = timezone.localdate()
-    return Subscription.objects.filter(
-        user=user, payment_status='paid', start_date__lte=today, end_date__gte=today,
-    ).exists()
+    from membership.access import is_current_member as current
+    return current(user)
 
 
 def viewer_level(viewer, profile=None):

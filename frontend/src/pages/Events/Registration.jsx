@@ -1,10 +1,11 @@
 import { Head, router, useForm } from '@inertiajs/react'
 import {
-  Award, CalendarDays, CircleCheck, Clock, CreditCard, Download, ExternalLink, Hourglass, MapPin, Send, ShieldCheck, UserCheck, Video,
+  CalendarDays, CircleCheck, Clock, CreditCard, Download, ExternalLink, Hourglass, MapPin, Medal, Send, ShieldCheck, UserCheck, Video,
 } from 'lucide-react'
 import { AppLink } from '../../lib/links'
 import { formatDate } from '../../lib/format'
 import { Alert, Button, ButtonLink, Card, Container, cx } from '../../components/ui'
+import { EventBadge } from '../../components/EventBadge'
 
 const naira = (n) => `₦${Number(n).toLocaleString('en-NG', { maximumFractionDigits: 2 })}`
 
@@ -107,9 +108,11 @@ export default function Registration({ errors, event, registration, joining, cer
 
         {certificate ? (
           <Card className="p-6">
-            <h2 className="font-bold">Your certificate</h2>
+            <h2 className="font-bold">{certificate.badge ? 'Your certificate and badge' : 'Your certificate'}</h2>
             <div className="mt-4 flex items-center gap-4">
-              <span className="grid size-16 shrink-0 place-items-center rounded-full bg-[radial-gradient(circle_at_30%_25%,#f5a04a_0%,#e67918_45%,#b45309_100%)] text-white shadow-[0_0_0_3px_#fff,0_0_0_5px_#e67918]"><Award className="size-7" aria-hidden /></span>
+              {certificate.badge
+                ? <AppLink href={certificate.badge.url} className="shrink-0 transition hover:scale-105"><EventBadge badge={certificate.badge} className="size-20" /></AppLink>
+                : <span className="grid size-16 shrink-0 place-items-center rounded-full bg-brand-50 text-brand-600"><Medal className="size-7" aria-hidden /></span>}
               <div>
                 <p className="font-bold">{certificate.title}</p>
                 <p className="text-sm text-stone-500">{certificate.certificateTitle}{certificate.cpdHours ? ` · ${certificate.cpdHours} CPD hour${certificate.cpdHours === 1 ? '' : 's'}` : ''}</p>
@@ -118,9 +121,16 @@ export default function Registration({ errors, event, registration, joining, cer
             </div>
             <div className="mt-5 flex flex-wrap gap-2">
               <ButtonLink href={certificate.downloadUrl}><Download className="size-4" aria-hidden />Download certificate</ButtonLink>
+              {certificate.badge && <ButtonLink href={certificate.badge.url} variant="secondary"><Medal className="size-4" aria-hidden />View and share badge</ButtonLink>}
               <ButtonLink href={certificate.linkedinUrl} external variant="secondary">Add to LinkedIn profile <ExternalLink className="size-3.5" aria-hidden /></ButtonLink>
               <ButtonLink href={certificate.verifyUrl} external variant="ghost"><ShieldCheck className="size-4" aria-hidden />Verification page</ButtonLink>
             </div>
+            {!certificate.badge && (
+              <p className="mt-5 rounded-2xl bg-brand-50 p-4 text-sm text-brand-950 ring-1 ring-brand-200">
+                ELTAN members also get a badge for this event on their dashboard and eProfile, and nine webinar badges in a year earn the Yearly Professional Certificate. Your attendance is kept: join, and it counts.{' '}
+                <a href="/subscribe/" className="font-semibold text-brand-700 hover:underline">Become a member</a>
+              </p>
+            )}
           </Card>
         ) : revoked ? (
           <Alert tone="warning">The certificate for this registration has been withdrawn. Please contact ELTAN if you need help.</Alert>

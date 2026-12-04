@@ -44,13 +44,9 @@ class RegistrationError(Exception):
 
 
 def is_current_member(user):
-    """A paid subscription covering today — the same test the dashboard uses."""
-    if not user or not user.is_authenticated:
-        return False
-    today = timezone.now().date()
-    return Subscription.objects.filter(
-        user=user, payment_status='paid', start_date__lte=today, end_date__gte=today,
-    ).exists()
+    """A paid subscription covering today (membership.access)."""
+    from membership.access import is_current_member as current
+    return current(user)
 
 
 def site_url(path):
@@ -358,6 +354,11 @@ def issue_certificate(registration, *, email=True, by=None):
         return None
     if email:
         send_certificate_ready(registration, certificate)
+    try:
+        from . import awards
+        awards.check_professional(registration)
+    except Exception:                                    # noqa: BLE001 - the webinar certificate stands regardless
+        logger.exception('Could not check the professional certificate for registration %s', registration.pk)
     return certificate
 
 
@@ -496,9 +497,12 @@ def send_activity_invitation(registration):
 
 def send_certificate_ready(registration, certificate):
     """The certificate itself, attached, with the page it can be downloaded from again."""
-    from . import certificates
+    from . import badges, certificates
 
     verify_url = site_url(certificate.get_verify_url())
+    badge_url = site_url(certificate.get_badge_url())
+    # Members are pointed to their badge; guests are told it waits for them.
+    on_show = badges.on_show(badges.holder_of(certificate))
     lines = [
         f'Hello {registration.first_name},',
         '',
@@ -509,6 +513,9 @@ def send_certificate_ready(registration, certificate):
         'You can download it again from your registration page:',
         site_url(registration.get_absolute_url()),
     ]
+    lines += ['', "You have also earned this event's badge. It is on your ELTAN dashboard and eProfile, and you can share it from:",
+              badge_url] if on_show else ['', 'ELTAN members also get a badge for every webinar on their dashboard and eProfile. '
+                                              f"Join, and this one counts: {site_url(reverse('subscribe'))}"]
     attachments = []
     try:
         attachments.append((certificates.filename(certificate), certificates.render(certificate, verify_url),
@@ -518,7 +525,9 @@ def send_certificate_ready(registration, certificate):
         logger.exception('Could not attach certificate %s', certificate.certificate_id)
     ok, error = _send(
         registration, f'Your certificate: {certificate.event_title}',
-        'events/emails/certificate_ready.html', {'certificate': certificate, 'verify_url': verify_url},
+        'events/emails/certificate_ready.html',
+        {'certificate': certificate, 'verify_url': verify_url, 'badge_url': badge_url if on_show else '',
+         'subscribe_url': site_url(reverse('subscribe'))},
         '\n'.join(lines), attachments,
     )
     EventCertificate.objects.filter(pk=certificate.pk).update(

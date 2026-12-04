@@ -147,7 +147,7 @@ function Events({ events }) {
   )
 }
 
-export default function Feed({ side, scope, posts: firstPosts, nextPage: firstNext, canPost, postVisibility, hasConnections, suggestions, events, reactionKinds }) {
+export default function Feed({ side, scope, posts: firstPosts, nextPage: firstNext, canPost, mayTakePart, subscribeUrl, postVisibility, hasConnections, suggestions, events, reactionKinds }) {
   const [posts, setPosts] = useState(firstPosts)
   const [nextPage, setNextPage] = useState(firstNext)
   const [loading, setLoading] = useState(false)
@@ -174,9 +174,14 @@ export default function Feed({ side, scope, posts: firstPosts, nextPage: firstNe
   return (
     <>
       <Head title="eProfiles feed" />
-      <NetworkLayout side={side} active="feed" aside={<><Suggestions people={suggestions} canConnect={side.me?.published} /><Events events={events} />
+      <NetworkLayout side={side} active="feed" aside={<><Suggestions people={suggestions} canConnect={mayTakePart && side.me?.published} /><Events events={events} />
         <p className="px-2 text-xs leading-relaxed text-stone-500">eProfiles is ELTAN’s professional network. Keep it collegial, and report anything that is not.</p></>}>
-        {canPost ? <Composer me={side.me} visibility={postVisibility} /> : side.me?.suspended ? (
+        {canPost ? <Composer me={side.me} visibility={postVisibility} /> : !mayTakePart ? (
+          <Card className="flex flex-col items-start gap-3 p-5 ring-1 ring-brand-200 sm:flex-row sm:items-center">
+            <div className="flex-1"><p className="font-bold">Take part in eProfiles</p><p className="text-sm text-stone-600">Posting, reacting, commenting and connecting are for ELTAN members. You can read everything here.</p></div>
+            <ButtonLink href={subscribeUrl} size="sm">Become a member</ButtonLink>
+          </Card>
+        ) : side.me?.suspended ? (
           <Alert tone="warning">Your profile is suspended, so you cannot post. Please contact ELTAN.</Alert>
         ) : (
           <Card className="flex flex-col items-start gap-3 p-5 sm:flex-row sm:items-center">

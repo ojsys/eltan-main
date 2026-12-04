@@ -850,3 +850,339 @@ class RevokeReissueTests(EventTestCase):
         self.assertEqual(self.certificate.log.first().action, CertificateLog.REISSUED)
         self.assertEqual(len(mail.outbox), 1)
         self.assertTrue(mail.outbox[0].attachments)
+
+
+class BadgeTests(EventTestCase):
+    """A badge is the face of a certificate: drawn or uploaded, shown and shared."""
+
+    def setUp(self):
+        super().setUp()
+        self.webinar = EventType.objects.get(slug='webinar')
+        self.setup.event_type = self.webinar
+        self.setup.save()
+        self.member = self.make_member()
+        self.registration = services.register(self.event, user=self.member)[0]
+        services.mark_attended(self.registration)
+        self.certificate = services.issue_certificate(EventRegistration.objects.get(pk=self.registration.pk))
+
+    def test_a_badge_is_drawn_in_its_types_colour_unless_it_has_artwork(self):
+        from . import badges
+
+        data = badges.badge(self.certificate)
+        self.assertEqual((data['kind'], data['kindSlug'], data['label'], data['colour'], data['image']),
+                         ('Webinar', 'webinar', 'Webinar', 'orange', None))
+
+        self.setup.badge_label = 'Reading'
+        self.setup.badge_image = SimpleUploadedFile('badge.png', b'\x89PNG fake', content_type='image/png')
+        self.setup.save()
+        data = badges.badge(EventCertificate.objects.get(pk=self.certificate.pk))
+        self.assertEqual(data['label'], 'Reading')
+        self.assertIn('event_badges/', data['image'])
+
+    def test_the_badge_page_is_public_and_says_whose_it_is(self):
+        props = self.client.get(reverse('events:badge', args=[self.certificate.certificate_id])).inertia['props']
+        self.assertEqual(props['holder']['name'], 'Ngozi Okafor')
+        self.assertFalse(props['isHolder'])
+        self.assertIsNone(props['linkedinAddUrl'])
+        self.assertIn('share-offsite', props['linkedinShareUrl'])
+
+        self.client.force_login(self.member)
+        props = self.client.get(reverse('events:badge', args=[self.certificate.certificate_id])).inertia['props']
+        self.assertTrue(props['isHolder'])
+        self.assertIn('linkedin.com/profile/add', props['linkedinAddUrl'])
+
+    def test_a_revoked_certificate_takes_its_badge_with_it(self):
+        services.revoke_certificate(self.certificate, 'Did not attend')
+        response = self.client.get(reverse('events:badge', args=[self.certificate.certificate_id]))
+        self.assertEqual(response.status_code, 404)
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(reverse('dash')).inertia['props']['badges'], [])
+
+    def test_the_eprofile_shows_badges_to_whom_it_shows_certificates(self):
+        from profiles.models import Profile
+
+        profile = Profile.for_user(self.member)
+        profile.is_published = True
+        profile.certificates_visibility = 'public'
+        profile.save()
+        url = profile.get_absolute_url()
+        self.assertEqual([b['id'] for b in self.client.get(url).inertia['props']['badges']],
+                         [self.certificate.certificate_id])
+        badge_props = self.client.get(reverse('events:badge', args=[self.certificate.certificate_id])).inertia['props']
+        self.assertEqual(badge_props['holder']['profileUrl'], url)
+
+        profile.certificates_visibility = 'private'
+        profile.save()
+        self.assertEqual(self.client.get(url).inertia['props']['badges'], [])
+        badge_props = self.client.get(reverse('events:badge', args=[self.certificate.certificate_id])).inertia['props']
+        self.assertIsNone(badge_props['holder']['profileUrl'])
+
+    def test_the_dashboard_counts_the_years_webinars_month_by_month(self):
+        today = timezone.localdate()
+        # The setup's event is a week ahead: move it into the past, this year.
+        Events.objects.filter(pk=self.event.pk).update(event_date=today.replace(day=1))
+        self.client.force_login(self.member)
+        props = self.client.get(reverse('dash')).inertia['props']
+        progress = props['webinarProgress']
+        self.assertEqual((progress['year'], progress['held'], progress['earned']), (today.year, 1, 1))
+        self.assertEqual(progress['months'][today.month - 1]['state'], 'earned')
+        self.assertEqual(props['badges'][0]['kindSlug'], 'webinar')
+
+    def test_the_certificate_email_links_to_the_badge(self):
+        self.assertTrue(any(self.certificate.get_badge_url() in m.body for m in mail.outbox))
+
+
+class AwardTests(EventTestCase):
+    """The Yearly Professional Certificate after nine webinar badges, and special awards."""
+
+    def setUp(self):
+        super().setUp()
+        from .models import Award
+        self.Award = Award
+        self.webinar = EventType.objects.get(slug='webinar')
+        self.member = self.make_member()
+        self.year = timezone.localdate().year
+
+    def attend_webinar(self, month, user=None, kind=None):
+        event = Events.objects.create(event_title=f'Webinar {month}', event_date=date(self.year, month, 10),
+                                      event_location='Online', event_desc='<p>x</p>', is_published=True)
+        EventSetup.objects.create(event=event, event_type=kind or self.webinar, accepts_registrations=True,
+                                  cpd_hours=Decimal('1.5'))
+        user = user or self.member
+        registration = EventRegistration.objects.create(
+            event=event, user=user, first_name=user.first_name, last_name=user.last_name, email=user.email,
+            status=EventRegistration.CONFIRMED)
+        services.mark_attended(registration)
+        return services.issue_certificate(EventRegistration.objects.get(pk=registration.pk))
+
+    def test_the_ninth_webinar_badge_earns_the_yearly_certificate(self):
+        from .models import AwardCertificate
+        for month in range(1, 9):
+            self.attend_webinar(month)
+        self.assertFalse(AwardCertificate.objects.exists())
+        mail.outbox = []
+        self.attend_webinar(9)
+        certificate = AwardCertificate.objects.get()
+        self.assertEqual((certificate.award.kind, certificate.award.year), ('professional', self.year))
+        self.assertEqual((certificate.webinar_count, certificate.cpd_hours, certificate.user), (9, Decimal('13.5'), self.member))
+        self.assertTrue(certificate.certificate_id.startswith('ELTAN-PRO-'))
+        self.assertTrue(any('Yearly Professional Certificate' in m.subject for m in mail.outbox))
+        # A tenth badge does not issue a second one.
+        self.attend_webinar(10)
+        self.assertEqual(AwardCertificate.objects.count(), 1)
+
+    def test_other_events_and_revoked_badges_do_not_count(self):
+        from .models import AwardCertificate
+        seminar = EventType.objects.get(slug='seminar')
+        for month in range(1, 9):
+            self.attend_webinar(month)
+        self.attend_webinar(9, kind=seminar)
+        self.assertFalse(AwardCertificate.objects.exists())
+        services.revoke_certificate(EventCertificate.objects.filter(registration__event__event_title='Webinar 1').get(), 'x')
+        self.attend_webinar(10)
+        self.assertFalse(AwardCertificate.objects.exists())
+
+    def test_the_threshold_and_switch_are_the_admins_to_set(self):
+        from .models import AwardCertificate
+        self.Award.objects.create(kind='professional', year=self.year, title='Annual CPD Certificate', required_badges=2)
+        self.attend_webinar(1)
+        self.attend_webinar(2)
+        self.assertEqual(AwardCertificate.objects.get().certificate_title, 'Annual CPD Certificate')
+
+        AwardCertificate.objects.all().delete()
+        self.Award.objects.filter(kind='professional').update(is_active=False)
+        self.attend_webinar(3)
+        self.assertFalse(AwardCertificate.objects.exists())
+
+    def test_catching_up_issues_to_everyone_who_already_qualifies(self):
+        from . import awards
+        award = self.Award.objects.create(kind='professional', year=self.year, title='Yearly Professional Certificate',
+                                          required_badges=50)
+        for month in range(1, 4):
+            self.attend_webinar(month)
+        award.required_badges = 3
+        award.save()
+        self.assertEqual(awards.issue_professional_for_year(self.year), 1)
+        self.assertEqual(awards.issue_professional_for_year(self.year), 0)
+
+    def test_the_yearly_certificate_pdf_and_pages(self):
+        from . import awards
+        from .models import AwardCertificate
+        self.Award.objects.create(kind='professional', year=self.year, title='Yearly Professional Certificate',
+                                  required_badges=2)
+        self.attend_webinar(1)
+        self.attend_webinar(2)
+        certificate = AwardCertificate.objects.get()
+
+        pdf = self.client.get(certificate.get_download_url())
+        text = pdf_text(pdf.content)
+        self.assertIn('Yearly Professional Certificate', text)
+        self.assertIn('Ngozi Okafor', text)
+        self.assertIn(f'2 monthly webinars in {self.year}', text)
+        self.assertIn(certificate.certificate_id, text)
+
+        verify = self.client.get(certificate.get_verify_url()).inertia['props']['result']
+        self.assertEqual((verify['state'], verify['kind'], verify['name']), ('valid', 'award', 'Ngozi Okafor'))
+        page = self.client.get(certificate.get_badge_url()).inertia['props']
+        self.assertEqual((page['badge']['colour'], page['award']['professional']), ('gold', True))
+        self.assertIsNone(page['downloadUrl'])
+
+        self.client.force_login(self.member)
+        dash = self.client.get(reverse('dash')).inertia['props']
+        self.assertEqual([a['id'] for a in dash['awards']], [certificate.certificate_id])
+        self.assertTrue(dash['professional']['earned'])
+        self.assertEqual(self.client.get(certificate.get_badge_url()).inertia['props']['downloadUrl'],
+                         certificate.get_download_url())
+
+        awards.revoke(certificate, 'Issued in error')
+        self.assertEqual(self.client.get(certificate.get_verify_url()).inertia['props']['result']['state'], 'revoked')
+        self.assertEqual(self.client.get(certificate.get_download_url()).status_code, 404)
+        self.assertEqual(self.client.get(reverse('dash')).inertia['props']['awards'], [])
+
+    def test_the_dashboard_shows_progress_towards_the_yearly_certificate(self):
+        for month in range(1, 4):
+            self.attend_webinar(month)
+        self.client.force_login(self.member)
+        progress = self.client.get(reverse('dash')).inertia['props']['professional']
+        self.assertEqual((progress['count'], progress['required'], progress['earned']), (3, 9, False))
+
+    def test_an_admin_gives_a_special_award_from_the_admin(self):
+        from .models import AwardCertificate
+        admin_user = CustomUser.objects.create_superuser(email='admin@example.com', password='pw-for-tests-only')
+        self.client.force_login(admin_user)
+        mail.outbox = []
+        response = self.client.post(reverse('admin:events_award_add'), {
+            'kind': 'special', 'title': 'Award for Outstanding Service', 'year': '', 'required_badges': '9',
+            'is_active': 'on', 'statement': '', 'description': 'For service to ELTAN.', 'cpd_hours': '',
+            'certificate_design': '', 'badge_label': 'Service',
+            'certificates-TOTAL_FORMS': '2', 'certificates-INITIAL_FORMS': '0',
+            'certificates-MIN_NUM_FORMS': '0', 'certificates-MAX_NUM_FORMS': '1000',
+            'certificates-0-user': str(self.member.pk), 'certificates-0-recipient_name': '',
+            'certificates-0-email': '', 'certificates-0-citation': 'for coordinating the Kano chapter',
+            'certificates-1-user': '', 'certificates-1-recipient_name': 'Bisi Ade',
+            'certificates-1-email': 'Bisi@Example.com', 'certificates-1-citation': '',
+        })
+        self.assertEqual(response.status_code, 302, getattr(response, 'context', None) and response.context.get('errors'))
+        given = AwardCertificate.objects.order_by('pk')
+        self.assertEqual([(c.recipient_name, c.email) for c in given],
+                         [('Ngozi Okafor', 'member@example.com'), ('Bisi Ade', 'bisi@example.com')])
+        self.assertTrue(all(c.certificate_id.startswith('ELTAN-AWD-') and c.emailed_at for c in given))
+        self.assertEqual(len(mail.outbox), 2)
+        text = pdf_text(self.client.get(given[0].get_download_url()).content)
+        self.assertIn('Award for Outstanding Service', text)
+        self.assertIn('for coordinating the Kano chapter', text)
+
+    def test_awards_lead_the_eprofile_badges_and_join_the_portfolio(self):
+        from profiles.models import Profile
+        from portfolio.sources import entries_for
+        from .models import AwardCertificate
+        award = self.Award.objects.create(kind='special', title='Award for Outstanding Service', cpd_hours=Decimal('3'))
+        AwardCertificate.objects.create(award=award, user=self.member)
+        self.attend_webinar(1)
+        profile = Profile.for_user(self.member)
+        profile.is_published = True
+        profile.save()
+        badges = self.client.get(profile.get_absolute_url()).inertia['props']['badges']
+        self.assertEqual([b['kindSlug'] for b in badges], ['award', 'webinar'])
+        entries = [e for e in entries_for(self.member) if e.source == 'award']
+        self.assertEqual((entries[0].title, entries[0].cpd_hours), ('Award for Outstanding Service', Decimal('3')))
+
+
+class GuestAccessTests(EventTestCase):
+    """Guests keep their attendance; badges, the yearly certificate and taking part are for members."""
+
+    def setUp(self):
+        super().setUp()
+        self.webinar = EventType.objects.get(slug='webinar')
+        self.year = timezone.localdate().year
+        self.guest = CustomUser.objects.create_user(
+            email='guest.teacher@example.com', password='pw-for-tests-only', first_name='Tolu', last_name='Ade')
+
+    def attend(self, month, *, user=None, email='guest.teacher@example.com'):
+        event = Events.objects.create(event_title=f'Webinar {month}', event_date=date(self.year, month, 10),
+                                      event_location='Online', event_desc='<p>x</p>', is_published=True)
+        EventSetup.objects.create(event=event, event_type=self.webinar, accepts_registrations=True)
+        registration = EventRegistration.objects.create(
+            event=event, user=user, first_name='Tolu', last_name='Ade', email=email,
+            status=EventRegistration.CONFIRMED)
+        services.mark_attended(registration)
+        return services.issue_certificate(EventRegistration.objects.get(pk=registration.pk))
+
+    def subscribe(self, user):
+        from membership.testing import make_current_member
+        with self.captureOnCommitCallbacks(execute=True):
+            make_current_member(user)
+            # The payment confirmation saves the subscription as paid.
+            from membership.models import Subscription
+            Subscription.objects.filter(user=user).last().save()
+
+    def test_nine_badges_as_a_guest_earn_the_yearly_certificate_on_joining(self):
+        from .models import AwardCertificate
+        for month in range(1, 10):
+            self.attend(month, user=self.guest)
+        self.assertFalse(AwardCertificate.objects.exists())
+
+        self.client.force_login(self.guest)
+        props = self.client.get(reverse('dash')).inertia['props']
+        self.assertEqual((props['badges'], props['lockedBadges']), ([], 9))
+        self.assertEqual((props['professional']['member'], props['professional']['count']), (False, 9))
+        self.assertTrue(all(r['certificateUrl'] for r in props['registrations']))
+
+        mail.outbox = []
+        self.subscribe(self.guest)
+        certificate = AwardCertificate.objects.get()
+        self.assertEqual((certificate.user, certificate.webinar_count), (self.guest, 9))
+        self.assertTrue(any('Yearly Professional Certificate' in m.subject for m in mail.outbox))
+        self.assertEqual(len(self.client.get(reverse('dash')).inertia['props']['badges']), 9)
+
+    def test_registrations_without_an_account_count_once_the_person_joins(self):
+        from .models import AwardCertificate
+        stranger = 'walk.in@example.com'
+        for month in range(1, 10):
+            self.attend(month, email=stranger)
+        self.assertFalse(AwardCertificate.objects.exists())
+        self.assertIn('become a member', mail.outbox[-1].alternatives[0][0])
+
+        account = CustomUser.objects.create_user(email=stranger, password='pw-for-tests-only',
+                                                 first_name='Walk', last_name='In')
+        self.subscribe(account)
+        self.assertEqual(AwardCertificate.objects.get().user, account)
+
+    def test_a_guests_badge_is_not_on_show(self):
+        certificate = self.attend(1, user=self.guest)
+        url = reverse('events:badge', args=[certificate.certificate_id])
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.client.force_login(self.guest)
+        page = self.client.get(url)
+        self.assertEqual((page.status_code, page.inertia['component']), (403, 'Member/MembersOnly'))
+        verify = self.client.get(certificate.get_verify_url()).inertia['props']['result']
+        self.assertEqual((verify['state'], verify['badge']), ('valid', None))
+
+        self.subscribe(self.guest)
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_guests_read_but_do_not_take_part(self):
+        from profiles.models import Connection, Profile, Update
+        from membership.testing import make_current_member
+
+        author = make_current_member(CustomUser.objects.create_user(
+            email='author@example.com', password='pw-for-tests-only', first_name='Ife', last_name='Ola'))
+        profile = Profile.for_user(author)
+        profile.is_published = True
+        profile.save()
+        update = Update.objects.create(author=author, text='Hello colleagues')
+        self.client.force_login(self.guest)
+
+        feed = self.client.get(reverse('profiles:feed')).inertia['props']
+        self.assertEqual((feed['mayTakePart'], feed['canPost']), (False, False))
+        self.assertEqual(self.client.post(reverse('profiles:feed'), {'text': 'Hi'}).status_code, 302)
+        self.assertFalse(Update.objects.filter(author=self.guest).exists())
+
+        react = self.client.post(reverse('profiles:react', args=[update.pk]), {'kind': 'like'},
+                                 HTTP_ACCEPT='application/json')
+        self.assertEqual((react.status_code, react.json()['membersOnly']), (403, True))
+        self.client.post(reverse('profiles:connect', args=[profile.username]))
+        self.assertFalse(Connection.objects.exists())
+
+        portfolio = self.client.get(reverse('portfolio:overview'))
+        self.assertEqual((portfolio.status_code, portfolio.inertia['component']), (403, 'Member/MembersOnly'))
