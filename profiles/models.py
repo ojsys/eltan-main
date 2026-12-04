@@ -61,7 +61,7 @@ STATE_LABELS = dict(STATE_CHOICES)
 RESERVED_USERNAMES = {
     'me', 'edit', 'feed', 'connections', 'notifications', 'report', 'search', 'settings', 'privacy',
     'updates', 'admin', 'api', 'new', 'directory', 'eltan', 'staff', 'support', 'help',
-    'posts', 'comments', 'home',
+    'posts', 'comments', 'home', 'messages', 'blocked',
 }
 USERNAME_PATTERN = re.compile(r'^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$')
 
@@ -92,6 +92,10 @@ class NetworkSettings(models.Model):
     daily_updates = models.PositiveIntegerField(default=10)
     daily_reports = models.PositiveIntegerField(default=10)
     daily_comments = models.PositiveIntegerField(default=60)
+    daily_new_conversations = models.PositiveIntegerField(
+        default=20, help_text='New conversations a member may start in a day. Replies are not limited by this.',
+    )
+    daily_messages = models.PositiveIntegerField(default=300)
 
     class Meta:
         verbose_name = 'Network settings'
@@ -138,6 +142,18 @@ class Profile(models.Model):
     updates_visibility = models.CharField(max_length=10, choices=VISIBILITY_CHOICES, default=PUBLIC)
     email_visibility = models.CharField(max_length=10, choices=VISIBILITY_CHOICES, default=PRIVATE)
     phone_visibility = models.CharField(max_length=10, choices=VISIBILITY_CHOICES, default=PRIVATE)
+
+    # Messaging: who may start a conversation, and whether to be emailed about new messages.
+    MESSAGES_FROM_MEMBERS = 'members'
+    MESSAGES_FROM_CONNECTIONS = 'connections'
+    MESSAGE_PRIVACY_CHOICES = [
+        (MESSAGES_FROM_MEMBERS, 'Any ELTAN member'),
+        (MESSAGES_FROM_CONNECTIONS, 'Only my connections'),
+    ]
+    message_privacy = models.CharField(
+        'Who can message me', max_length=12, choices=MESSAGE_PRIVACY_CHOICES, default=MESSAGES_FROM_MEMBERS,
+    )
+    message_emails = models.BooleanField('Email me about new messages', default=True)
 
     is_published = models.BooleanField(default=False)
     published_at = models.DateTimeField(null=True, blank=True)
@@ -478,6 +494,7 @@ class Report(models.Model):
     profile = models.ForeignKey(Profile, on_delete=models.CASCADE, null=True, blank=True, related_name='reports')
     update = models.ForeignKey(Update, on_delete=models.CASCADE, null=True, blank=True, related_name='reports')
     comment = models.ForeignKey(Comment, on_delete=models.CASCADE, null=True, blank=True, related_name='reports')
+    message = models.ForeignKey('Message', on_delete=models.CASCADE, null=True, blank=True, related_name='reports')
     reason = models.CharField(max_length=20, choices=REASON_CHOICES)
     details = models.TextField(max_length=1000, blank=True)
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=OPEN, db_index=True)
@@ -492,10 +509,11 @@ class Report(models.Model):
         ordering = ['-created_at']
         constraints = [
             models.CheckConstraint(
-                check=models.Q(profile__isnull=False, update__isnull=True, comment__isnull=True)
-                | models.Q(profile__isnull=True, update__isnull=False, comment__isnull=True)
-                | models.Q(profile__isnull=True, update__isnull=True, comment__isnull=False),
-                name='report_has_one_target',
+                check=models.Q(profile__isnull=False, update__isnull=True, comment__isnull=True, message__isnull=True)
+                | models.Q(profile__isnull=True, update__isnull=False, comment__isnull=True, message__isnull=True)
+                | models.Q(profile__isnull=True, update__isnull=True, comment__isnull=False, message__isnull=True)
+                | models.Q(profile__isnull=True, update__isnull=True, comment__isnull=True, message__isnull=False),
+                name='report_has_one_target_v2',
             ),
         ]
 
@@ -504,13 +522,15 @@ class Report(models.Model):
 
     @property
     def target(self):
-        return self.profile or self.update or self.comment
+        return self.profile or self.update or self.comment or self.message
 
     @property
     def target_profile(self):
         """The profile responsible: the one reported, or the update's author's."""
         if self.profile_id:
             return self.profile
+        if self.message_id:
+            return getattr(self.message.sender, 'profile', None)
         author = self.update.author if self.update_id else self.comment.author
         return getattr(author, 'profile', None)
 
@@ -561,3 +581,145 @@ class DeletionRequest(models.Model):
 
     def __str__(self):
         return f'Deletion request from {self.email}'
+
+
+# --- messaging -----------------------------------------------------------------------
+
+def message_storage():
+    """Attachments live outside MEDIA_ROOT and are handed out only to the two people in the conversation."""
+    from django.core.files.storage import FileSystemStorage
+
+    root = getattr(settings, 'MESSAGES_PRIVATE_ROOT', settings.BASE_DIR / 'private_media' / 'messages')
+    return FileSystemStorage(location=str(root))
+
+
+class Conversation(models.Model):
+    """A private conversation: two members (direct) or a named group.
+
+    A direct conversation is one per pair, whoever wrote first: user_a is always
+    the one with the lower id, so the pair has a single row. A group has no pair;
+    who is in it is its Participant rows (left_at empty).
+    """
+
+    MAX_GROUP_SIZE = 20
+
+    user_a = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, blank=True, related_name='+')
+    user_b = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, blank=True, related_name='+')
+    is_group = models.BooleanField(default=False)
+    title = models.CharField(max_length=100, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_message_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    last_sender = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+
+    class Meta:
+        ordering = ['-last_message_at']
+        constraints = [
+            models.UniqueConstraint(fields=['user_a', 'user_b'], condition=models.Q(is_group=False),
+                                    name='one_direct_conversation_per_pair'),
+            models.CheckConstraint(
+                check=models.Q(is_group=True) | models.Q(user_a__lt=models.F('user_b')),
+                name='direct_conversation_pair_ordered',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Conversation {self.pk}'
+
+    @staticmethod
+    def ordered(a, b):
+        return (a, b) if a.pk < b.pk else (b, a)
+
+    @classmethod
+    def between(cls, a, b):
+        first, second = cls.ordered(a, b)
+        return cls.objects.filter(is_group=False, user_a=first, user_b=second).first()
+
+    def includes(self, user):
+        """Whether `user` may open it: either of a pair, or anyone who is or was in the group."""
+        if not self.is_group:
+            return user.pk in (self.user_a_id, self.user_b_id)
+        return self.participants.filter(user=user).exists()
+
+    def is_active_member(self, user):
+        if not self.is_group:
+            return self.includes(user)
+        return self.participants.filter(user=user, left_at__isnull=True).exists()
+
+    def active_users(self):
+        from django.contrib.auth import get_user_model
+
+        if not self.is_group:
+            return [self.user_a, self.user_b]
+        return list(get_user_model().objects.filter(
+            conversation_states__conversation=self, conversation_states__left_at__isnull=True,
+        ).select_related('profile').order_by('first_name', 'last_name'))
+
+    def other(self, user):
+        """The other person in a direct conversation."""
+        return self.user_b if user.pk == self.user_a_id else self.user_a
+
+
+class Participant(models.Model):
+    """One person's side of a conversation: what they have read, archived or cleared."""
+
+    conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name='participants')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='conversation_states')
+    last_read_at = models.DateTimeField(null=True, blank=True)
+    archived = models.BooleanField(default=False)
+    # "Delete conversation" hides everything up to this moment, for this person only.
+    cleared_at = models.DateTimeField(null=True, blank=True)
+    # One email per unread stretch: set when emailed, and nothing more is sent until they read.
+    emailed_at = models.DateTimeField(null=True, blank=True)
+    # Groups: when they joined (they see messages from then on), left, and whether they manage it.
+    joined_at = models.DateTimeField(null=True, blank=True)
+    left_at = models.DateTimeField(null=True, blank=True)
+    is_admin = models.BooleanField(default=False)
+    # "is typing…": a short lease the composer renews while the person types.
+    typing_until = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['conversation', 'user'], name='one_state_per_person')]
+
+
+class Message(models.Model):
+    TEXT = 'text'
+    SYSTEM = 'system'   # "Ngozi added Tunde", "Ada left the group"
+
+    conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name='messages')
+    kind = models.CharField(max_length=10, default=TEXT, choices=[(TEXT, 'Message'), (SYSTEM, 'Group update')])
+    sender = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='messages_sent')
+    body = models.TextField(max_length=4000, blank=True)
+    attachment = models.FileField(storage=message_storage, upload_to='%Y/%m/', blank=True)
+    attachment_name = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['created_at', 'pk']
+
+    def __str__(self):
+        return f'Message {self.pk}'
+
+    @property
+    def is_deleted(self):
+        return self.deleted_at is not None
+
+
+class Block(models.Model):
+    """Neither can message the other. The blocked person is not told."""
+
+    blocker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='blocks_made')
+    blocked = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='blocks_received')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['blocker', 'blocked'], name='one_block_per_pair')]
+
+    @classmethod
+    def between(cls, a, b):
+        return cls.objects.filter(models.Q(blocker=a, blocked=b) | models.Q(blocker=b, blocked=a)).exists()

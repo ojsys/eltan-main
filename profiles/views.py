@@ -256,6 +256,8 @@ def detail(request, username):
         'missing': missing[:3],
         'canPublish': can_publish,
         'cannotPublishReason': cannot_publish_reason,
+        'messageUrl': reverse('profiles:compose', args=[profile.username])
+        if request.user.is_authenticated and not is_owner and profile.is_visible else None,
         'reportUrl': reverse('profiles:report', args=['profile', profile.pk])
         if request.user.is_authenticated and not is_owner and profile.is_visible else None,
     }, title=f'{profile.full_name}' + (f' — {profile.headline}' if profile.headline else ''),
@@ -384,6 +386,14 @@ def set_published(request):
 def privacy(request):
     """Unpublish, and the request to delete the account altogether."""
     profile = Profile.for_user(request.user)
+    if request.method == 'POST' and request.POST.get('section') == 'messaging':
+        privacy_choice = request.POST.get('message_privacy')
+        if privacy_choice in dict(Profile.MESSAGE_PRIVACY_CHOICES):
+            profile.message_privacy = privacy_choice
+        profile.message_emails = request.POST.get('message_emails') == '1'
+        profile.save(update_fields=['message_privacy', 'message_emails'])
+        messages.success(request, 'Messaging settings saved.')
+        return redirect('profiles:privacy')
     form = DeletionRequestForm(request.POST or None)
     pending = DeletionRequest.objects.filter(user=request.user, completed_at__isnull=True).first()
     if request.method == 'POST' and form.is_valid() and not pending:
@@ -404,6 +414,14 @@ def privacy(request):
         'pending': pending.created_at if pending else None,
         'confirmLabel': str(form.fields['confirm'].label),
         'reason': request.POST.get('reason', ''),
+        'messaging': {
+            'privacy': profile.message_privacy, 'emails': profile.message_emails,
+            'choices': [{'value': v, 'label': l} for v, l in Profile.MESSAGE_PRIVACY_CHOICES],
+            'blocked': [{'name': b.blocked.get_full_name() or 'ELTAN member',
+                         'unblockUrl': reverse('profiles:block', args=[b.blocked.profile.username])}
+                        for b in request.user.blocks_made.select_related('blocked__profile')
+                        if getattr(b.blocked, 'profile', None) and b.blocked.profile.username],
+        },
     }, title='Privacy and account', noindex=True)
 
 

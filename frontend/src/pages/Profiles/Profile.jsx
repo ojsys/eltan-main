@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Head, usePage } from '@inertiajs/react'
 import {
-  Award, BadgeCheck, Medal, BookOpen, Briefcase, ChevronRight, CircleAlert, CirclePlus, Clock, EyeOff, Flag, Globe,
+  Award, BadgeCheck, Medal, MessageSquare, BookOpen, Briefcase, ChevronRight, CircleAlert, CirclePlus, Clock, EyeOff, Flag, Globe,
   GraduationCap, Lock, Mail, MapPin, Newspaper, PenLine, Phone, School, Search, Share2, ShieldCheck, Sparkles,
   UserMinus, UserPlus, UserRoundCheck, UsersRound,
 } from 'lucide-react'
@@ -72,7 +72,7 @@ function Relation({ relation, profile, connectionId }) {
 export default function Profile({
   profile, show, chips, isOwner, isStaffView, relation, connectionId, connectionCount, connections, certificates, badges,
   experiences, qualifications, yearsTeaching, posts: firstPosts, reactionKinds, completeness, missing, canPublish,
-  cannotPublishReason, reportUrl,
+  cannotPublishReason, reportUrl, messageUrl,
 }) {
   const [posts, setPosts] = useState(firstPosts)
   const [shared, setShared] = useState('')
@@ -124,6 +124,7 @@ export default function Profile({
                       {profile.published && <Button variant="secondary" onClick={() => postForm('/members/me/publish/', { publish: '0' })}><EyeOff className="size-4" aria-hidden />Unpublish</Button>}
                     </>
                   ) : <Relation relation={relation} profile={profile} connectionId={connectionId} />}
+                  {messageUrl && <ButtonLink href={messageUrl} variant="secondary"><MessageSquare className="size-4" aria-hidden />Message</ButtonLink>}
                   {profile.visible && <Button variant="secondary" onClick={share}><Share2 className="size-4" aria-hidden />{shared || 'Share'}</Button>}
                 </div>
               </div>

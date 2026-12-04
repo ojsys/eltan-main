@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Head, usePage } from '@inertiajs/react'
 import {
-  Bell, ChevronDown, LayoutDashboard, LogOut, Menu, UserRound, X, Mail, Phone, Globe,
+  Bell, ChevronDown, LayoutDashboard, LogOut, Menu, MessageSquare, UserRound, X, Mail, Phone, Globe,
 } from 'lucide-react'
 import { brandIcon } from '../components/BrandIcons'
 import { AppLink, isActive } from '../lib/links'
@@ -75,10 +75,32 @@ function Dropdown({ label, children, align = 'left', buttonClass }) {
   )
 }
 
+/* The unread-messages badge, kept current between page loads. There is no push
+   on the hosting, so it asks: a tiny request every 30 seconds while the tab is open. */
+function useUnreadMessages(user) {
+  const [unread, setUnread] = useState(user?.unreadMessages || 0)
+  useEffect(() => setUnread(user?.unreadMessages || 0), [user?.unreadMessages])
+  useEffect(() => {
+    if (!user) return undefined
+    const check = async () => {
+      if (document.hidden) return
+      try {
+        const response = await fetch('/members/messages/updates/?light=1', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+        if (response.ok) setUnread((await response.json()).unread)
+      } catch { /* next time */ }
+    }
+    const timer = setInterval(check, 30000)
+    document.addEventListener('visibilitychange', check)
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', check) }
+  }, [user])
+  return unread
+}
+
 function Header() {
   const { auth, site, urls } = usePage().props
   const { url } = usePage()
   const user = auth.user
+  const unreadMessages = useUnreadMessages(user)
   const [menuOpen, setMenuOpen] = useState(false)
   const [scrolled, setScrolled] = useState(false)
 
@@ -136,6 +158,18 @@ function Header() {
         <div className="ml-auto flex items-center gap-2">
           {user ? (
             <>
+              <AppLink
+                href="/members/messages/"
+                className="relative grid size-10 place-items-center rounded-full text-stone-600 transition hover:bg-stone-100 hover:text-ink"
+                aria-label={unreadMessages ? `${unreadMessages} unread conversations` : 'Messages'}
+              >
+                <MessageSquare className="size-5" aria-hidden />
+                {unreadMessages > 0 && (
+                  <span className="absolute top-1.5 right-1.5 grid min-w-4.5 place-items-center rounded-full bg-brand-600 px-1 text-[0.65rem] leading-4.5 font-bold text-white ring-2 ring-white">
+                    {unreadMessages > 9 ? '9+' : unreadMessages}
+                  </span>
+                )}
+              </AppLink>
               <a
                 href="/members/notifications/"
                 className="relative grid size-10 place-items-center rounded-full text-stone-600 transition hover:bg-stone-100 hover:text-ink"

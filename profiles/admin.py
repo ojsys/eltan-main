@@ -1,6 +1,6 @@
 from django.contrib import admin, messages
 from django.utils import timezone
-from django.utils.html import format_html
+from django.utils.html import format_html, format_html_join
 
 from . import services
 from .models import (
@@ -126,14 +126,14 @@ class ReportAdmin(admin.ModelAdmin):
 
     list_display = ('created_at', 'reason', 'target_link', 'reporter', 'status', 'handled_by')
     list_filter = ('status', 'reason')
-    readonly_fields = ('reporter', 'profile', 'update', 'comment', 'reason', 'details', 'created_at',
+    readonly_fields = ('reporter', 'profile', 'update', 'comment', 'message', 'reason', 'details', 'created_at',
                        'handled_by', 'handled_at', 'target_link', 'update_text')
     fields = ('target_link', 'update_text', 'reason', 'details', 'reporter', 'created_at',
               'status', 'action_note', 'handled_by', 'handled_at')
     actions = ['hide_update', 'hide_comment', 'suspend_profile', 'dismiss']
 
     def get_queryset(self, request):
-        return super().get_queryset(request).select_related('profile__user', 'update__author', 'comment__author', 'reporter')
+        return super().get_queryset(request).select_related('profile__user', 'update__author', 'comment__author', 'message__sender', 'reporter')
 
     def get_ordering(self, request):
         return ['-status', '-created_at']   # descending, 'open' comes before 'dismissed' and 'actioned'
@@ -143,6 +143,8 @@ class ReportAdmin(admin.ModelAdmin):
 
     @admin.display(description='Reported')
     def target_link(self, obj):
+        if obj.message_id:
+            return format_html('Private message from {}', obj.message.sender)
         if obj.profile_id:
             return format_html('Profile: <a href="{}" target="_blank">{}</a>',
                                obj.profile.get_absolute_url(), obj.profile.full_name)
@@ -154,6 +156,21 @@ class ReportAdmin(admin.ModelAdmin):
 
     @admin.display(description='Reported text')
     def update_text(self, obj):
+        if obj.message_id:
+            # Private messages are shown to moderators only when reported, with the
+            # few before it for context. Nothing else of a conversation is visible here.
+            message = obj.message
+            earlier = list(message.conversation.messages.filter(created_at__lte=message.created_at)
+                           .exclude(pk=message.pk).select_related('sender').order_by('-created_at')[:4])[::-1]
+            def text(m):
+                shown = m.body or (f'[file: {m.attachment_name}]' if m.attachment_name else '[deleted]')
+                return shown + (' (unsent by the sender)' if m.deleted_at else '')
+
+            rows = [(m.sender.get_full_name() or m.sender.email, text(m), False) for m in earlier]
+            rows.append((message.sender.get_full_name() or message.sender.email, text(message), True))
+            return format_html_join('', '<p style="margin:0 0 6px;{}"><strong>{}:</strong> {}</p>',
+                                    (('background:#fff3cd;padding:4px;' if hit else '', who, text)
+                                     for who, text, hit in rows))
         if obj.comment_id:
             return obj.comment.text
         return obj.update.text if obj.update_id else '—'

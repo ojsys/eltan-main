@@ -1,11 +1,12 @@
 import { Head, useForm } from '@inertiajs/react'
-import { ChevronLeft, EyeOff, Globe, Hourglass, ShieldCheck, Trash2 } from 'lucide-react'
+import { Ban, ChevronLeft, EyeOff, Globe, Hourglass, MessageSquare, ShieldCheck, Trash2 } from 'lucide-react'
+import { useState } from 'react'
 import { AppLink } from '../../lib/links'
 import { formatDate } from '../../lib/format'
 import { postForm } from '../../lib/http'
 import { Alert, Button, ButtonLink, Card, Container, Field } from '../../components/ui'
 
-export default function Privacy({ errors, published, profileUrl, pending, confirmLabel, reason }) {
+export default function Privacy({ errors, published, profileUrl, pending, confirmLabel, reason, messaging }) {
   const form = useForm({ reason, confirm: false })
   const submit = (e) => {
     e.preventDefault()
@@ -29,6 +30,8 @@ export default function Privacy({ errors, published, profileUrl, pending, confir
             Your email and phone are private unless you change them.
           </p>
         </Card>
+
+        <MessagingSettings messaging={messaging} />
 
         <Card className="p-6">
           {published ? (
@@ -69,5 +72,51 @@ export default function Privacy({ errors, published, profileUrl, pending, confir
         </Card>
       </Container>
     </>
+  )
+}
+
+function MessagingSettings({ messaging }) {
+  const [privacy, setPrivacy] = useState(messaging.privacy)
+  const [emails, setEmails] = useState(messaging.emails)
+  const save = (e) => {
+    e.preventDefault()
+    postForm('/members/me/privacy/', { section: 'messaging', message_privacy: privacy, message_emails: emails ? '1' : '0' })
+  }
+  return (
+    <Card id="messaging" className="scroll-mt-24 p-6">
+      <h2 className="flex items-center gap-2 font-bold"><MessageSquare className="size-5 text-brand-500" aria-hidden />Messaging</h2>
+      <form onSubmit={save} className="mt-4 space-y-5">
+        <fieldset>
+          <legend className="text-sm font-semibold">Who can start a conversation with you</legend>
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            {messaging.choices.map((c) => (
+              <label key={c.value} className="flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 ring-1 ring-line has-checked:bg-brand-50 has-checked:ring-brand-400">
+                <input type="radio" name="message_privacy" value={c.value} checked={privacy === c.value} onChange={() => setPrivacy(c.value)} className="accent-brand-600" />
+                <span className="text-sm font-semibold">{c.label}</span>
+              </label>
+            ))}
+          </div>
+          <p className="mt-2 text-xs text-stone-500">People you are already talking to can always reply.</p>
+        </fieldset>
+        <label className="flex cursor-pointer items-start gap-3">
+          <input type="checkbox" checked={emails} onChange={(e) => setEmails(e.target.checked)} className="mt-1 accent-brand-600" />
+          <span className="text-sm"><span className="font-semibold">Email me when I have a new message</span><br /><span className="text-stone-500">Once per conversation until you read it, never for every message.</span></span>
+        </label>
+        <Button type="submit" variant="secondary">Save messaging settings</Button>
+      </form>
+      {messaging.blocked.length > 0 && (
+        <div className="mt-6 border-t border-line pt-5">
+          <h3 className="flex items-center gap-2 text-sm font-bold"><Ban className="size-4 text-stone-500" aria-hidden />People you have blocked</h3>
+          <ul className="mt-2 divide-y divide-line">
+            {messaging.blocked.map((b) => (
+              <li key={b.unblockUrl} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+                <span>{b.name}</span>
+                <Button size="sm" variant="ghost" onClick={() => postForm(b.unblockUrl, { unblock: '1', next: '/members/me/privacy/' })}>Unblock</Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Card>
   )
 }

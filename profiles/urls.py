@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import message_views, views
 
 app_name = 'profiles'
 
@@ -21,8 +21,25 @@ urlpatterns = [
     path('connections/', views.connections, name='connections'),
     path('connections/<int:pk>/respond/', views.respond, name='respond'),
     path('notifications/', views.notifications, name='notifications'),
+    path('messages/', message_views.inbox, name='messages'),
+    path('messages/updates/', message_views.updates, name='message_updates'),
+    path('messages/people/', message_views.people, name='message_people'),
+    path('messages/new-group/', message_views.new_group, name='new_group'),
+    path('messages/<int:pk>/typing/', message_views.typing, name='typing'),
+    path('messages/<int:pk>/add/', message_views.group_add, name='group_add'),
+    path('messages/<int:pk>/rename/', message_views.group_rename, name='group_rename'),
+    path('messages/<int:pk>/leave/', message_views.group_leave, name='group_leave'),
+    path('messages/<int:pk>/remove/<int:user_id>/', message_views.group_remove, name='group_remove'),
+    path('messages/<int:pk>/', message_views.conversation, name='conversation'),
+    path('messages/<int:pk>/archive/', message_views.archive, name='archive_conversation'),
+    path('messages/<int:pk>/delete/', message_views.clear, name='clear_conversation'),
+    path('messages/to/<slug:username>/', message_views.compose, name='compose'),
+    path('messages/m/<int:pk>/unsend/', message_views.unsend, name='unsend_message'),
+    path('messages/m/<int:pk>/report/', message_views.report_message, name='report_message'),
+    path('messages/m/<int:pk>/file/', message_views.message_file, name='message_file'),
     path('report/<str:kind>/<int:pk>/', views.report, name='report'),
     path('<slug:username>/', views.detail, name='detail'),
     path('<slug:username>/connect/', views.connect, name='connect'),
     path('<slug:username>/disconnect/', views.disconnect, name='disconnect'),
+    path('<slug:username>/block/', message_views.block, name='block'),
 ]
