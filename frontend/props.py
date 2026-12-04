@@ -34,6 +34,7 @@ def _user(request):
     if not user.is_authenticated:
         return None
     from membership.access import has_member_access
+    from profiles.messaging import unread_conversations
     from profiles.services import unread_count
 
     name = user.get_full_name() or user.email
@@ -52,6 +53,7 @@ def _user(request):
         'isStaff': user.is_staff,
         'isMember': has_member_access(user),
         'unread': unread_count(user),
+        'unreadMessages': unread_conversations(user),
     }
 
 

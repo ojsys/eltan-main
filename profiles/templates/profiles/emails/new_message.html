@@ -1,0 +1,9 @@
+{% extends 'profiles/emails/base.html' %}
+{% block subject %}New message{% endblock %}
+{% block heading %}{{ sender_name }} sent you a message{{ where }}{% endblock %}
+{% block body %}
+<p style="margin:0 0 16px; padding:14px 18px; background-color:#f7f5f2; border-radius:12px; color:#333333; white-space:pre-line;">{{ preview }}</p>
+<p style="margin:0 0 16px; color:#888888; font-size:13px;">We email you once when a conversation has something new, not for every message. You can turn these emails off in <a href="{{ settings_url }}" style="color:#C5630C;">Privacy and account</a>.</p>
+{% endblock %}
+{% block button_url %}{{ conversation_url }}{% endblock %}
+{% block button %}Read and reply{% endblock %}

@@ -702,3 +702,322 @@ class ReactPropsPrivacyTests(NetworkTestCase):
         props = self.client.get(self.profile.get_absolute_url()).inertia['props']
         self.assertEqual(props['profile']['institution'], 'Queen Amina College')
         self.assertEqual(props['chips']['bio']['value'], 'private')
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend', SITE_URL='https://eltan.test')
+class MessagingTests(NetworkTestCase):
+    """One-to-one messages between members, LinkedIn style."""
+
+    def setUp(self):
+        super().setUp()
+        folder = tempfile.mkdtemp(prefix='eltan-messages-tests-')
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        override = override_settings(MESSAGES_PRIVATE_ROOT=folder)
+        override.enable()
+        self.addCleanup(override.disable)
+        self.ngozi = self.make_user('ngozi@example.com')
+        self.ngozi_profile = self.published(self.ngozi)
+        self.tunde = self.make_user('tunde@example.com', 'Tunde', 'Adeyemi')
+        self.tunde_profile = self.published(self.tunde)
+
+    def send(self, sender, profile, body='Hello', **extra):
+        self.client.force_login(sender)
+        return self.client.post(reverse('profiles:compose', args=[profile.username]), {'body': body, **extra},
+                                HTTP_ACCEPT='application/json')
+
+    def test_a_member_starts_a_conversation_and_the_other_reads_and_replies(self):
+        from .models import Conversation
+        response = self.send(self.ngozi, self.tunde_profile, 'Could we share reading-circle materials?')
+        self.assertEqual(response.status_code, 200)
+        conversation = Conversation.objects.get()
+        url = reverse('profiles:conversation', args=[conversation.pk])
+        self.assertEqual(response.json()['conversationUrl'], url)
+
+        self.client.force_login(self.tunde)
+        self.assertEqual(self.client.get(reverse('dash')).inertia['props']['auth']['user']['unreadMessages'], 1)
+        inbox = self.client.get(reverse('profiles:messages')).inertia['props']['conversations']
+        self.assertEqual((inbox[0]['title'], inbox[0]['unread']), ('Ngozi Okafor', True))
+        thread = self.client.get(url).inertia['props']['thread']
+        self.assertEqual([m['body'] for m in thread['messages']], ['Could we share reading-circle materials?'])
+        self.assertEqual(self.client.get(reverse('dash')).inertia['props']['auth']['user']['unreadMessages'], 0)
+
+        reply = self.client.post(url, {'body': 'Yes, gladly.'}, HTTP_ACCEPT='application/json')
+        self.assertTrue(reply.json()['message']['mine'])
+        self.client.force_login(self.ngozi)
+        updates = self.client.get(reverse('profiles:message_updates'),
+                                  {'conversation': conversation.pk, 'after': thread['messages'][0]['id'], 'visible': '1'}).json()
+        self.assertEqual([m['body'] for m in updates['thread']['messages']], ['Yes, gladly.'])
+        self.assertIsNotNone(updates['thread']['readers'][0]['readAt'])
+
+    def test_one_email_per_unread_stretch(self):
+        mail.outbox = []
+        self.send(self.ngozi, self.tunde_profile, 'One')
+        self.send(self.ngozi, self.tunde_profile, 'Two')
+        self.assertEqual([m.subject for m in mail.outbox], ['New message from Ngozi Okafor'])
+        from .models import Conversation
+        self.client.force_login(self.tunde)
+        self.client.get(reverse('profiles:conversation', args=[Conversation.objects.get().pk]))
+        self.send(self.ngozi, self.tunde_profile, 'Three')
+        self.assertEqual(len(mail.outbox), 2)
+
+        self.tunde_profile.message_emails = False
+        self.tunde_profile.save()
+        self.client.force_login(self.tunde)
+        self.client.get(reverse('profiles:conversation', args=[Conversation.objects.get().pk]))
+        self.send(self.ngozi, self.tunde_profile, 'Four')
+        self.assertEqual(len(mail.outbox), 2)
+
+    def test_connections_only_until_they_reply(self):
+        from .models import Connection
+        self.tunde_profile.message_privacy = Profile.MESSAGES_FROM_CONNECTIONS
+        self.tunde_profile.save()
+        refused = self.send(self.ngozi, self.tunde_profile)
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn('connections only', refused.json()['error'])
+
+        Connection.objects.create(requester=self.ngozi, recipient=self.tunde, status=Connection.ACCEPTED)
+        self.assertEqual(self.send(self.ngozi, self.tunde_profile).status_code, 200)
+        self.assertEqual(self.send(self.tunde, self.ngozi_profile, 'Hi back').status_code, 200)
+        # Once Tunde has replied, the conversation stays open even if they disconnect.
+        Connection.objects.all().delete()
+        self.assertEqual(self.send(self.ngozi, self.tunde_profile, 'Thanks').status_code, 200)
+
+    def test_guests_and_unpublished_profiles_cannot_send_but_can_read(self):
+        guest = self.make_user('guest@example.com', 'Tolu', 'Ade', member=False)
+        Profile.for_user(guest)
+        response = self.send(guest, self.tunde_profile)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('for ELTAN members', response.json()['error'])
+
+        quiet = self.make_user('quiet@example.com', 'Ada', 'Obi')
+        Profile.for_user(quiet)
+        self.assertIn('Publish your eProfile', self.send(quiet, self.tunde_profile).json()['error'])
+
+    def test_blocking_stops_both_ways_quietly(self):
+        self.send(self.ngozi, self.tunde_profile)
+        self.client.force_login(self.tunde)
+        self.client.post(reverse('profiles:block', args=[self.ngozi_profile.username]))
+        self.assertIn('cannot message', self.send(self.ngozi, self.tunde_profile).json()['error'])
+        self.assertIn('cannot message', self.send(self.tunde, self.ngozi_profile).json()['error'])
+        self.client.force_login(self.tunde)
+        self.client.post(reverse('profiles:block', args=[self.ngozi_profile.username]), {'unblock': '1'})
+        self.assertEqual(self.send(self.ngozi, self.tunde_profile).status_code, 200)
+
+    def test_only_the_two_people_see_a_conversation_or_its_files(self):
+        from .models import Conversation, Message
+        self.send(self.ngozi, self.tunde_profile, 'Notes attached',
+                  attachment=SimpleUploadedFile('notes.pdf', b'%PDF-1.4 notes', content_type='application/pdf'))
+        conversation = Conversation.objects.get()
+        message = Message.objects.get()
+        file_url = reverse('profiles:message_file', args=[message.pk])
+        self.client.force_login(self.tunde)
+        self.assertEqual(b''.join(self.client.get(file_url).streaming_content), b'%PDF-1.4 notes')
+
+        outsider = self.make_user('out@example.com', 'Bola', 'Ogun')
+        self.client.force_login(outsider)
+        self.assertEqual(self.client.get(reverse('profiles:conversation', args=[conversation.pk])).status_code, 404)
+        self.assertEqual(self.client.get(file_url).status_code, 404)
+        self.assertEqual(self.client.get(reverse('profiles:messages')).inertia['props']['conversations'], [])
+
+    def test_unsafe_attachments_are_refused(self):
+        response = self.send(self.ngozi, self.tunde_profile, 'x',
+                             attachment=SimpleUploadedFile('run.exe', b'MZ', content_type='application/octet-stream'))
+        self.assertEqual(response.status_code, 400)
+
+    def test_unsend_within_the_hour_and_reported_messages_are_kept_for_moderators(self):
+        from .models import Message, Report
+        self.send(self.ngozi, self.tunde_profile, 'Oops')
+        message = Message.objects.get()
+        self.client.force_login(self.ngozi)
+        self.assertEqual(self.client.post(reverse('profiles:unsend_message', args=[message.pk])).status_code, 200)
+        message.refresh_from_db()
+        self.assertEqual((message.body, message.is_deleted), ('', True))
+
+        self.send(self.ngozi, self.tunde_profile, 'Something rude')
+        rude = Message.objects.latest('pk')
+        self.client.force_login(self.tunde)
+        self.client.post(reverse('profiles:report_message', args=[rude.pk]), {'reason': 'harassment'})
+        self.assertEqual(Report.objects.get().message, rude)
+        self.client.force_login(self.ngozi)
+        self.client.post(reverse('profiles:unsend_message', args=[rude.pk]))
+        rude.refresh_from_db()
+        self.assertEqual((rude.body, rude.is_deleted), ('Something rude', True))
+
+        Message.objects.filter(pk=rude.pk).update(deleted_at=None, created_at=timezone.now() - timedelta(hours=2))
+        late = self.client.post(reverse('profiles:unsend_message', args=[rude.pk]))
+        self.assertEqual(late.status_code, 400)
+
+    def test_archive_and_delete_are_for_one_side_only(self):
+        from .models import Conversation
+        self.send(self.ngozi, self.tunde_profile, 'Hello')
+        conversation = Conversation.objects.get()
+        self.client.force_login(self.tunde)
+        self.client.post(reverse('profiles:archive_conversation', args=[conversation.pk]))
+        self.assertEqual(self.client.get(reverse('profiles:messages')).inertia['props']['conversations'], [])
+        archived = self.client.get(reverse('profiles:messages'), {'archived': '1'}).inertia['props']['conversations']
+        self.assertEqual(len(archived), 1)
+        # A new message brings it back to the inbox.
+        self.send(self.ngozi, self.tunde_profile, 'Again')
+        self.client.force_login(self.tunde)
+        self.assertEqual(len(self.client.get(reverse('profiles:messages')).inertia['props']['conversations']), 1)
+
+        self.client.post(reverse('profiles:clear_conversation', args=[conversation.pk]))
+        self.assertEqual(self.client.get(reverse('profiles:messages')).inertia['props']['conversations'], [])
+        self.client.force_login(self.ngozi)
+        thread = self.client.get(reverse('profiles:conversation', args=[conversation.pk])).inertia['props']['thread']
+        self.assertEqual(len(thread['messages']), 2)
+
+    def test_the_profile_offers_a_message_button(self):
+        self.client.force_login(self.ngozi)
+        props = self.client.get(self.tunde_profile.get_absolute_url()).inertia['props']
+        self.assertEqual(props['messageUrl'], reverse('profiles:compose', args=[self.tunde_profile.username]))
+        self.assertIsNone(self.client.get(self.ngozi_profile.get_absolute_url()).inertia['props']['messageUrl'])
+
+    def test_messaging_settings_are_saved_from_the_privacy_page(self):
+        self.client.force_login(self.tunde)
+        self.client.post(reverse('profiles:privacy'), {'section': 'messaging', 'message_privacy': 'connections',
+                                                       'message_emails': '0'})
+        self.tunde_profile.refresh_from_db()
+        self.assertEqual((self.tunde_profile.message_privacy, self.tunde_profile.message_emails), ('connections', False))
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend', SITE_URL='https://eltan.test')
+class GroupMessagingTests(NetworkTestCase):
+    """Group conversations, and the "is typing" indicator."""
+
+    def setUp(self):
+        super().setUp()
+        folder = tempfile.mkdtemp(prefix='eltan-messages-tests-')
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        override = override_settings(MESSAGES_PRIVATE_ROOT=folder)
+        override.enable()
+        self.addCleanup(override.disable)
+        self.ngozi = self.make_user('ngozi@example.com')
+        self.tunde = self.make_user('tunde@example.com', 'Tunde', 'Adeyemi')
+        self.halima = self.make_user('halima@example.com', 'Halima', 'Sani')
+        self.bola = self.make_user('bola@example.com', 'Bola', 'Ogun')
+        for user in (self.ngozi, self.tunde, self.halima, self.bola):
+            self.published(user)
+
+    def start(self, creator, people, title='Reading circles', body='Welcome, everyone'):
+        self.client.force_login(creator)
+        response = self.client.post(reverse('profiles:new_group'), {
+            'people': [p.pk for p in people], 'title': title, 'body': body}, HTTP_ACCEPT='application/json')
+        return response
+
+    def thread(self, user, conversation):
+        self.client.force_login(user)
+        return self.client.get(reverse('profiles:conversation', args=[conversation.pk])).inertia['props']['thread']
+
+    def test_a_group_is_started_and_everyone_reads_and_writes(self):
+        from .models import Conversation
+        mail.outbox = []
+        response = self.start(self.ngozi, [self.tunde, self.halima])
+        self.assertEqual(response.status_code, 200, response.content)
+        group = Conversation.objects.get(is_group=True)
+        self.assertEqual(sorted(m.subject for m in mail.outbox),
+                         ['New message from Ngozi Okafor in “Reading circles”'] * 2)
+
+        thread = self.thread(self.tunde, group)
+        self.assertEqual((thread['isGroup'], thread['title']), (True, 'Reading circles'))
+        self.assertEqual([m['body'] for m in thread['messages']], ['Ngozi Okafor started the group', 'Welcome, everyone'])
+        self.assertTrue(thread['messages'][0]['system'])
+        self.assertEqual(thread['messages'][1]['sender']['name'], 'Ngozi Okafor')
+        self.assertEqual({m['name'] for m in thread['members']}, {'Ngozi Okafor', 'Tunde Adeyemi', 'Halima Sani'})
+
+        self.client.post(reverse('profiles:conversation', args=[group.pk]), {'body': 'Thanks!'}, HTTP_ACCEPT='application/json')
+        self.client.force_login(self.halima)
+        inbox = self.client.get(reverse('profiles:messages')).inertia['props']['conversations']
+        self.assertEqual((inbox[0]['title'], inbox[0]['preview'], inbox[0]['unread']), ('Reading circles', 'Tunde: Thanks!', True))
+
+    def test_a_group_needs_two_others_and_respects_privacy_and_blocks(self):
+        self.assertIn('at least two', self.start(self.ngozi, [self.tunde]).json()['error'])
+        halima = Profile.objects.get(user=self.halima)
+        halima.message_privacy = Profile.MESSAGES_FROM_CONNECTIONS
+        halima.save()
+        self.assertIn('connections only', self.start(self.ngozi, [self.tunde, self.halima]).json()['error'])
+        from .models import Block
+        Block.objects.create(blocker=self.bola, blocked=self.ngozi)
+        self.assertIn('cannot message', self.start(self.ngozi, [self.tunde, self.bola]).json()['error'])
+
+    def test_people_join_and_leave_and_see_only_their_part(self):
+        from .models import Conversation
+        self.start(self.ngozi, [self.tunde, self.halima], body='Before Bola')
+        group = Conversation.objects.get(is_group=True)
+        self.client.force_login(self.tunde)
+        self.client.post(reverse('profiles:group_add', args=[group.pk]), {'people': [self.bola.pk]})
+        bola_view = [m['body'] for m in self.thread(self.bola, group)['messages']]
+        self.assertEqual(bola_view, ['Tunde Adeyemi added Bola Ogun'])
+
+        self.client.force_login(self.halima)
+        self.client.post(reverse('profiles:group_leave', args=[group.pk]))
+        self.client.force_login(self.ngozi)
+        self.client.post(reverse('profiles:conversation', args=[group.pk]), {'body': 'After Halima left'},
+                         HTTP_ACCEPT='application/json')
+        halima_view = self.thread(self.halima, group)
+        self.assertNotIn('After Halima left', [m['body'] for m in halima_view['messages']])
+        self.assertFalse(halima_view['canSend'])
+        self.client.force_login(self.halima)
+        self.assertEqual(self.client.get(reverse('dash')).inertia['props']['auth']['user']['unreadMessages'], 0)
+
+    def test_only_admins_remove_people_and_admin_passes_on(self):
+        from .models import Conversation, Participant
+        self.start(self.ngozi, [self.tunde, self.halima])
+        group = Conversation.objects.get(is_group=True)
+        self.client.force_login(self.tunde)
+        self.client.post(reverse('profiles:group_remove', args=[group.pk, self.halima.pk]))
+        self.assertTrue(group.is_active_member(self.halima))
+
+        self.client.force_login(self.ngozi)
+        self.client.post(reverse('profiles:group_remove', args=[group.pk, self.halima.pk]))
+        self.assertFalse(group.is_active_member(self.halima))
+        self.client.post(reverse('profiles:group_leave', args=[group.pk]))
+        self.assertTrue(Participant.objects.get(conversation=group, user=self.tunde).is_admin)
+
+    def test_renaming_is_announced(self):
+        from .models import Conversation
+        self.start(self.ngozi, [self.tunde, self.halima], title='')
+        group = Conversation.objects.get(is_group=True)
+        self.assertEqual(self.thread(self.ngozi, group)['title'], 'Halima, Tunde')
+        self.client.force_login(self.tunde)
+        self.client.post(reverse('profiles:group_rename', args=[group.pk]), {'title': 'Kano SIG'})
+        thread = self.thread(self.ngozi, group)
+        self.assertEqual(thread['title'], 'Kano SIG')
+        self.assertEqual(thread['messages'][-1]['body'], 'Tunde Adeyemi named the group “Kano SIG”')
+
+    def test_outsiders_cannot_open_a_group_or_its_files(self):
+        from .models import Conversation
+        self.start(self.ngozi, [self.tunde, self.halima])
+        group = Conversation.objects.get(is_group=True)
+        self.client.force_login(self.bola)
+        self.assertEqual(self.client.get(reverse('profiles:conversation', args=[group.pk])).status_code, 404)
+        response = self.client.post(reverse('profiles:conversation', args=[group.pk]), {'body': 'x'},
+                                    HTTP_ACCEPT='application/json')
+        self.assertEqual(response.status_code, 404)
+
+    def test_typing_shows_for_a_few_seconds(self):
+        from .models import Conversation, Participant
+        self.start(self.ngozi, [self.tunde, self.halima])
+        group = Conversation.objects.get(is_group=True)
+        self.client.force_login(self.tunde)
+        self.client.post(reverse('profiles:typing', args=[group.pk]))
+        self.client.force_login(self.ngozi)
+        updates = self.client.get(reverse('profiles:message_updates'), {'conversation': group.pk}).json()
+        self.assertEqual(updates['thread']['typing'], ['Tunde'])
+        Participant.objects.filter(user=self.tunde).update(typing_until=timezone.now() - timedelta(seconds=1))
+        updates = self.client.get(reverse('profiles:message_updates'), {'conversation': group.pk}).json()
+        self.assertEqual(updates['thread']['typing'], [])
+
+    def test_the_header_badge_can_ask_for_just_the_count(self):
+        self.start(self.ngozi, [self.tunde, self.halima])
+        self.client.force_login(self.tunde)
+        self.assertEqual(self.client.get(reverse('profiles:message_updates'), {'light': '1'}).json(), {'unread': 1})
+
+    def test_the_people_picker_finds_members_but_not_blocked_ones(self):
+        from .models import Block
+        Block.objects.create(blocker=self.halima, blocked=self.ngozi)
+        self.client.force_login(self.ngozi)
+        names = [p['name'] for p in self.client.get(reverse('profiles:message_people'), {'q': 'a'}).json()['people']]
+        self.assertEqual(names, [])  # fewer than two letters
+        names = {p['name'] for p in self.client.get(reverse('profiles:message_people'), {'q': 'Sa'}).json()['people']}
+        self.assertNotIn('Halima Sani', names)

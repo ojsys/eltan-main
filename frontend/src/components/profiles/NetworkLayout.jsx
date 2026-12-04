@@ -1,4 +1,4 @@
-import { Bell, CalendarDays, ChevronRight, Newspaper, Search, UsersRound } from 'lucide-react'
+import { Bell, CalendarDays, ChevronRight, MessageSquare, Newspaper, Search, UsersRound } from 'lucide-react'
 import { usePage } from '@inertiajs/react'
 import { AppLink } from '../../lib/links'
 import { ButtonLink, Card, Container, cx } from '../ui'
@@ -8,6 +8,7 @@ const NAV = [
   ['feed', '/members/', 'Feed', Newspaper],
   ['directory', '/members/directory/', 'Find colleagues', Search],
   ['network', '/members/connections/', 'My network', UsersRound],
+  ['messages', '/members/messages/', 'Messages', MessageSquare],
   ['notifications', '/members/notifications/', 'Notifications', Bell],
   ['events', '/events/', 'Events', CalendarDays],
 ]
@@ -67,6 +68,7 @@ function Nav({ active }) {
             active === key ? 'bg-ink text-white ring-ink lg:bg-brand-50 lg:text-brand-800' : 'bg-white text-stone-700 ring-line hover:bg-stone-50')}>
           <Icon className={cx('size-4.5', active === key ? 'text-white lg:text-brand-600' : 'text-stone-400')} aria-hidden />
           <span className="lg:flex-1">{label}</span>
+          {key === 'messages' && auth.user?.unreadMessages > 0 && <span className="rounded-full bg-brand-600 px-1.5 text-[0.65rem] leading-4.5 font-bold text-white">{auth.user.unreadMessages}</span>}
           {key === 'notifications' && unread > 0 && <span className="rounded-full bg-red-600 px-1.5 text-[0.65rem] leading-4.5 font-bold text-white">{unread}</span>}
           <ChevronRight className="hidden size-4 text-stone-300 lg:block" aria-hidden />
         </AppLink>
