@@ -1,7 +1,6 @@
 import { Head } from '@inertiajs/react'
 import { ArrowRight } from 'lucide-react'
 import { AppLink } from '../../lib/links'
-import { formatDate } from '../../lib/format'
 import { Html } from '../../components/ui'
 import JournalLayout, { Entry, JCard, JH2 } from '../../components/journal/JournalLayout'
 
@@ -32,7 +31,7 @@ export default function Home({ journal, settings, currentIssue, recent, sections
               <JH2 id="recent">Recently published</JH2>
               <JCard>
                 {recent.map((a) => (
-                  <Entry key={a.url} article={{ ...a, pages: '', doi: '', section: '', pdfUrl: null, issue: [a.issue, a.publishedAt && formatDate(a.publishedAt)].filter(Boolean).join(' · ') }} showIssue />
+                  <Entry key={a.url} article={a} />
                 ))}
               </JCard>
             </section>

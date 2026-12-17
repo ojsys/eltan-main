@@ -651,3 +651,27 @@ class PaymentResultTests(TestCase):
         self.assertEqual(page.inertia['props']['registration']['ticket'], 'ELTAN-2099-AAA111')
         self.assertTrue(page.inertia['props']['registration']['paid'])
         self.assertIsNone(page.inertia['props']['registration']['detailUrl'])
+
+
+class NewsSlugTests(TestCase):
+    """Two news items may share a headline; a long headline still saves (the admin used to 500)."""
+
+    def test_same_headline_twice_through_the_admin(self):
+        from account.models import CustomUser
+        from .models import News
+
+        admin = CustomUser.objects.create_superuser(email='admin@example.com', password='pw-for-tests-only')
+        self.client.force_login(admin)
+        for _ in range(2):
+            response = self.client.post(reverse('admin:membership_news_add'), {
+                'headline': 'English Connects Workshop', 'author': 'ELTAN', 'short_desc': 'x', 'content': '<p>x</p>',
+                'slug': '', 'category': 'event', 'is_published': 'on', 'views_count': '0', 'meta_description': '',
+            })
+            self.assertEqual(response.status_code, 302, response.content[:500])
+        self.assertEqual(sorted(News.objects.values_list('slug', flat=True)),
+                         ['english-connects-workshop', 'english-connects-workshop-2'])
+
+    def test_a_long_headline_fits_the_slug(self):
+        from .models import News
+        item = News.objects.create(headline='A very long headline about the ELTAN annual conference ' * 3, author='ELTAN')
+        self.assertLessEqual(len(item.slug), 50)

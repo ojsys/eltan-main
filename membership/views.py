@@ -324,8 +324,8 @@ def dash(request):
     # Compute membership progress and days remaining
     membership_progress = 0
     if active_subscription:
-        total_days = (active_subscription.end_date - active_subscription.start_date).days or 1
-        elapsed_days = max(0, (today - active_subscription.start_date).days)
+        total_days = (active_subscription.period_end - active_subscription.period_start).days or 1
+        elapsed_days = max(0, (today - active_subscription.period_start).days)
         membership_progress = min(100, max(0, int((elapsed_days / total_days) * 100)))
         # Attach convenience attr for template
         active_subscription.days_remaining = max(0, (active_subscription.end_date - today).days)
@@ -452,8 +452,8 @@ def dash(request):
         return {
             'type': sub.membership_type,
             'year': sub.eltan_year,
-            'start': sub.start_date,
-            'end': sub.end_date,
+            'start': sub.period_start,
+            'end': sub.period_end,
             'chapter': sub.state_chapter or '',
             'daysLeft': getattr(sub, 'days_remaining', None),
             'progress': progress,
@@ -773,9 +773,9 @@ def _subscription_receipt_text_body(subscription, is_paid):
         f"Membership type: {subscription.membership_type}",
         f"ELTAN year: {subscription.eltan_year}",
     ]
-    if subscription.start_date and subscription.end_date:
+    if subscription.period_start and subscription.period_end:
         lines.append(
-            f"Membership period: {subscription.start_date:%B %d, %Y} to {subscription.end_date:%B %d, %Y}"
+            f"Membership period: {subscription.period_start:%B %d, %Y} to {subscription.period_end:%B %d, %Y}"
         )
     if subscription.payment_amount is not None:
         lines.append(f"Amount: NGN {subscription.payment_amount:,.2f}")
@@ -2684,7 +2684,7 @@ def list_certificates(request):
             state, url = 'pay', reverse('complete_subscription_payment', args=[sub.pk])
         return {
             'id': sub.pk, 'year': sub.eltan_year, 'type': sub.membership_type,
-            'start': sub.start_date, 'end': sub.end_date, 'chapter': sub.state_chapter or '',
+            'start': sub.period_start, 'end': sub.period_end, 'chapter': sub.state_chapter or '',
             'paymentStatus': sub.payment_status, 'state': state, 'url': url,
         }
 
@@ -2715,7 +2715,7 @@ def verify_certificate(request, subscription_id):
             'eltanNumber': f'#00{user.eltan_number}' if user.eltan_number else '',
             'year': subscription.eltan_year,
             'issuedAt': certificate.generated_date if certificate else None,
-            'start': subscription.start_date, 'end': subscription.end_date,
+            'start': subscription.period_start, 'end': subscription.period_end,
         }
     return render_page(request, 'Member/VerifyCertificate', {'result': result},
                        title='Verify a membership certificate', noindex=True)

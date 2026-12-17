@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from account.models import CustomUser
 from membership.admin import SubscriptionAdminForm
-from membership.models import CertificateSignatory, ELTANYearSetting, Subscription
+from membership.models import CertificateSignatory, ELTANYearSetting, Subscription, eltan_year_for_date
 from membership.views import create_subscription, renew_subscription, send_subscription_receipt
 
 
@@ -47,9 +47,10 @@ class EltanYearExpiryTests(TestCase):
         first.end_date = date(2026, 8, 31)
         first.save()
 
+        # Renewing into the year that is running now (a past year keeps its own dates).
         renewed = renew_subscription(
             first, None, 3000, 'LAGOS',
-            membership_type='Renew Membership', eltan_year='2025-2026',
+            membership_type='Renew Membership', eltan_year=eltan_year_for_date(),
         )
         today = timezone.now().date()
         self.assertEqual(renewed.end_date, today + timedelta(days=365))
@@ -59,7 +60,7 @@ class EltanYearExpiryTests(TestCase):
         # The Paystack flow creates a fresh row rather than reusing the old one.
         self._paid_membership_last_year()
         sub = Subscription.objects.create(
-            user=self.user, eltan_year='2025-2026', payment_status='pending',
+            user=self.user, eltan_year=eltan_year_for_date(), payment_status='pending',
             membership_type='Renew Membership',
         )
         self.assertTrue(sub.is_renewal())
@@ -306,7 +307,7 @@ class UpdateEndDatesCommandTests(TestCase):
         )
         Subscription.objects.filter(pk=first.pk).update(start_date=date(2024, 9, 15))
         renewal = Subscription.objects.create(
-            user=self.user, eltan_year='2025-2026', payment_status='paid',
+            user=self.user, eltan_year=eltan_year_for_date(), payment_status='paid',
             membership_type='Renew Membership',
         )
         expected = renewal.start_date + timedelta(days=365)
@@ -439,3 +440,79 @@ class SubscriptionAdminReceiptTests(TestCase):
         self._post_subscription(subscription, 'paid')
 
         self.assertEqual(len(mail.outbox), 0)
+
+
+class PastYearPeriodTests(TestCase):
+    """A past ELTAN year is 1 September to 31 August of that year, whoever buys it and whenever."""
+
+    def setUp(self):
+        self.user = CustomUser.objects.create(email='past@example.com')
+        self.current = eltan_year_for_date()
+        start = int(self.current[:4])
+        self.past = f'{start - 3}-{start - 2}'
+        ELTANYearSetting.objects.get_or_create(eltan_year=self.past)
+        # A member with paid history, so the renewal rule would otherwise apply.
+        Subscription.objects.filter(pk=Subscription.objects.create(
+            user=self.user, eltan_year=f'{start - 5}-{start - 4}', payment_status='paid',
+            membership_type='New Membership').pk).update(start_date=date(start - 5, 9, 15))
+
+    def test_paying_for_a_missed_year_does_not_extend_the_current_membership(self):
+        start = int(self.past[:4])
+        renewed = renew_subscription(
+            Subscription.objects.get(user=self.user), None, 3000, 'LAGOS',
+            membership_type='Renew Membership', eltan_year=self.past,
+        )
+        self.assertEqual(renewed.end_date, date(start + 1, 8, 31))
+        self.assertEqual((renewed.period_start, renewed.period_end), (date(start, 9, 1), date(start + 1, 8, 31)))
+        self.assertFalse(renewed.is_active)
+
+    def test_a_new_row_for_a_past_year_shows_that_years_period(self):
+        start = int(self.past[:4])
+        subscription = create_subscription(self.user, None, 3000, 'LAGOS', membership_type='Renew Membership',
+                                           eltan_year=self.past)
+        self.assertEqual(subscription.start_date, timezone.now().date())   # when it was taken out
+        self.assertEqual((subscription.period_start, subscription.period_end), (date(start, 9, 1), date(start + 1, 8, 31)))
+
+    def test_the_certificates_page_shows_the_year_not_the_day_it_was_bought(self):
+        start = int(self.past[:4])
+        self.user.set_password('pw-for-tests-only')
+        self.user.save()
+        self.client.force_login(self.user)
+        from django.urls import reverse
+        self.client.get(reverse('subscribe_past_year', args=[self.past]))
+        past = self.client.get(reverse('list_certificates')).inertia['props']['past']
+        row = next(r for r in past if r['year'] == self.past)
+        self.assertEqual((row['start'], row['end']), (date(start, 9, 1), date(start + 1, 8, 31)))
+
+    def test_a_current_renewal_still_runs_365_days(self):
+        renewed = renew_subscription(
+            Subscription.objects.get(user=self.user), None, 3000, 'LAGOS',
+            membership_type='Renew Membership', eltan_year=self.current,
+        )
+        today = timezone.now().date()
+        self.assertEqual((renewed.period_start, renewed.period_end), (today, today + timedelta(days=365)))
+
+
+class PastYearDataFixTests(TestCase):
+    """Migration 0067 corrects past-year rows that were given the 365-day rule, and nothing else."""
+
+    def test_only_wrongly_extended_past_year_rows_are_corrected(self):
+        import importlib
+        from django.apps import apps as django_apps
+
+        migration = importlib.import_module('membership.migrations.0067_past_year_subscription_dates')
+        user = CustomUser.objects.create(email='fix@example.com')
+        today = timezone.now().date()
+        start = int(eltan_year_for_date()[:4])
+        wrong = Subscription.objects.create(user=user, eltan_year=f'{start - 3}-{start - 2}', payment_status='paid',
+                                            membership_type='Renew Membership', end_date=today + timedelta(days=365))
+        Subscription.objects.filter(pk=wrong.pk).update(end_date=today + timedelta(days=365))
+        renewal = Subscription.objects.create(user=user, eltan_year=eltan_year_for_date(), payment_status='paid',
+                                              membership_type='Renew Membership')
+        Subscription.objects.filter(pk=renewal.pk).update(end_date=today + timedelta(days=365))
+
+        migration.forwards(django_apps, None)
+        wrong.refresh_from_db()
+        renewal.refresh_from_db()
+        self.assertEqual(wrong.end_date, date(start - 2, 8, 31))
+        self.assertEqual(renewal.end_date, today + timedelta(days=365))

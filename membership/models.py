@@ -450,6 +450,10 @@ class Subscription(models.Model):
           last day of the year joined, even for someone who joins on its eve.
         * A renewal runs ``RENEWAL_DURATION_DAYS`` from the day it is taken out,
           so renewing members get a full year whenever they renew.
+        * A year that has already ended is always exactly that year, 1 September
+          to 31 August, whoever buys it and whenever. Paying today for a missed
+          2023-2024 must not run 365 days from today: that would quietly extend
+          the member's *current* membership.
         """
         label = normalize_eltan_year(self.eltan_year)
         if not label:
@@ -457,6 +461,9 @@ class Subscription(models.Model):
 
         start_date, end_date = ELTANYearSetting.dates_for(label)
 
+        subscribed_on = self.start_date or timezone.now().date()
+        if end_date and end_date < subscribed_on:
+            is_renewal = False   # a past year: its own dates, nothing else
         if is_renewal is None:
             is_renewal = self.is_renewal()
         if is_renewal:
@@ -494,6 +501,29 @@ class Subscription(models.Model):
             self.payment_status == 'paid' and
             self.start_date <= today <= self.end_date
         )
+
+    @property
+    def year_dates(self):
+        """(1 September, 31 August) of this subscription's ELTAN year."""
+        return ELTANYearSetting.dates_for(self.eltan_year)
+
+    @property
+    def period_start(self):
+        """When the membership this subscription buys begins — what members are shown.
+
+        start_date records the day it was taken out, which is not the same
+        thing: someone paying today for 2023-2024 bought 1 Sep 2023 to 31 Aug
+        2024. Only a renewal running 365 days from the day it was taken out
+        begins on that day.
+        """
+        year_start, year_end = self.year_dates
+        if self.end_date and year_end and self.end_date > year_end and self.start_date:
+            return self.start_date
+        return year_start or self.start_date
+
+    @property
+    def period_end(self):
+        return self.end_date or self.year_dates[1]
 
     @property
     def can_download_certificate(self):
@@ -1559,8 +1589,8 @@ class News(models.Model):
 
     def save(self, *args, **kwargs):
         if not self.slug:
-            from django.utils.text import slugify
-            self.slug = slugify(self.headline)
+            from core.slugs import unique_slug
+            self.slug = unique_slug(self, self.headline, fallback='news')
         super().save(*args, **kwargs)
         _resize_image_field(self, 'featured_img')
         
