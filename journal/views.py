@@ -132,7 +132,10 @@ def issue_list(request):
 
     journal = JournalSettings.load()
     issues = Issue.objects.filter(is_published=True).prefetch_related('articles')
-    return _page(request, 'Journal/Issues', {'issues': [P.issue_card(i) for i in issues]},
+    return _page(request, 'Journal/Issues', {
+        'issues': [{**P.issue_card(i), 'citation': P.issue_citation(i), 'date': P.issue_date(i)} for i in issues],
+        'sidebar': P.issue_sidebar(),
+    },
                  title=f'Issue archive — {journal.name}')
 
 
@@ -142,13 +145,35 @@ def issue_detail(request, slug):
     issue = get_object_or_404(Issue, slug=slug, is_published=True)
     articles = issue.public_articles.select_related('section', 'issue').prefetch_related('authors')
     journal = JournalSettings.load()
+
+    # The contents grouped by section, in the order the sections first appear in the issue.
+    groups = {}
+    for article in articles:
+        card = P.article_card(article, full_abstract=True)
+        name = article.section.name if article.section_id else 'Articles'
+        groups.setdefault(card['sectionId'], {'id': card['sectionId'], 'name': name, 'articles': []})['articles'].append(card)
+    sections = list(groups.values())
+    if issue.editorial:
+        sections.insert(0, {'id': 'editorial', 'name': 'Editorial', 'articles': [], 'editorial': issue.editorial})
+
+    # Issues are ordered newest first, so the previous issue is the next one down.
+    published = list(Issue.objects.filter(is_published=True).only('slug', 'volume', 'number', 'year'))
+    index = next(i for i, other in enumerate(published) if other.pk == issue.pk)
+    older = published[index + 1] if index + 1 < len(published) else None
+    newer = published[index - 1] if index > 0 else None
     return _page(request, 'Journal/Issue', {
         'issue': {
             **P.issue_card(issue),
+            'citation': P.issue_citation(issue),
+            'date': P.issue_date(issue),
             'description': issue.description or '',
             'bookletUrl': reverse('journal:issue_booklet', args=[issue.slug]) if issue.booklet_is_downloadable else None,
         },
-        'articles': [P.article_card(a) for a in articles],
+        'sections': sections,
+        'articleCount': len(articles),
+        'previous': {'label': older.label, 'url': older.get_absolute_url()} if older else None,
+        'next': {'label': newer.label, 'url': newer.get_absolute_url()} if newer else None,
+        'sidebar': P.issue_sidebar(issue),
     }, title=f'{issue.label} — {journal.name}', image=request.build_absolute_uri(issue.cover_image.url) if issue.cover_image else None)
 
 

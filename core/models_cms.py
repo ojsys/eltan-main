@@ -331,7 +331,8 @@ class Page(models.Model):
 
     def save(self, *args, **kwargs):
         if not self.slug:
-            self.slug = slugify(self.title)
+            from .slugs import unique_slug
+            self.slug = unique_slug(self, self.title, fallback='page')
         super().save(*args, **kwargs)
 
 

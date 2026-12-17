@@ -4479,3 +4479,34 @@ class ReactArticlePageTests(TestCase):
         self.assertIn('name="citation_publication_date" content="2027/03/01"', head)
         self.assertIn('name="DC.title"', head)
         self.assertIn('application/rss+xml', head)
+
+
+class IssueContentsPageTests(TestCase):
+    """The issue page as a journal contents page: grouped by section, with its neighbours and reading lists."""
+
+    def test_contents_are_grouped_and_issues_linked(self):
+        from .models import Section
+        research = Section.objects.create(name='Research articles', order=1)
+        notes = Section.objects.create(name='Classroom notes', order=2)
+        older = Issue.objects.create(volume=1, number=1, year=2025, is_published=True)
+        issue = Issue.objects.create(volume=1, number=2, year=2026, is_published=True, editorial='<p>Welcome.</p>')
+        Issue.objects.create(volume=2, number=1, year=2026, is_published=False)
+        Article.objects.create(title='Note one', abstract='A note.', issue=issue, section=notes, is_published=True)
+        Article.objects.create(title='Study one', abstract='Full abstract here.', issue=issue, section=research,
+                               is_published=True, view_count=9)
+
+        props = self.client.get(reverse('journal:issue_detail', args=[issue.slug])).inertia['props']
+        self.assertEqual([s['name'] for s in props['sections']], ['Editorial', 'Classroom notes', 'Research articles'])
+        study = props['sections'][2]['articles'][0]
+        self.assertEqual(study['abstractFull'], 'Full abstract here.')
+        self.assertTrue(study['citation'].startswith('Volume 1, Issue 2, '))
+        self.assertEqual(props['previous']['url'], older.get_absolute_url())
+        self.assertIsNone(props['next'])   # the unpublished issue is not offered
+        self.assertEqual(props['sidebar']['mostRead'][0]['title'], 'Study One')
+        self.assertEqual([y['year'] for y in props['sidebar']['years']], [2026, 2025])
+
+    def test_the_archive_offers_dates_and_the_reading_lists(self):
+        Issue.objects.create(volume=1, number=1, year=2025, is_published=True)
+        props = self.client.get(reverse('journal:issue_list')).inertia['props']
+        self.assertTrue(props['issues'][0]['citation'].startswith('Volume 1, Issue 1, '))
+        self.assertIn('latest', props['sidebar'])
