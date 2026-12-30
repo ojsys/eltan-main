@@ -9,7 +9,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 
 from frontend.inertia import form_errors, location, render_page
-from frontend.serializers import media_url
+from frontend.serializers import event_category, media_url
 from django.views.decorators.http import require_POST
 
 from membership.models import Events
@@ -99,6 +99,8 @@ def _event_props(event, setup):
         'image': media_url(event.event_image),
         'html': event.event_desc or '',
         'type': setup.event_type.name if setup and setup.event_type_id else 'Event',
+        'category': event_category(setup.event_type) if setup else None,
+        'surveyDeadline': setup.activity_deadline if setup and setup.has_survey_window else None,
         'mode': setup.get_mode_display() if setup else '',
         'online': bool(setup and mode != EventSetup.IN_PERSON),
         'location': '' if mode == EventSetup.ONLINE else event.event_location,
@@ -228,9 +230,18 @@ def _registration_page(request, registration, setup, certificate, form):
             activity = {'state': 'open', 'intro': setup.activity_intro, 'fields': _activity_fields(form),
                         'values': {name: request.POST.get(name, '') for name in form.fields} if form.is_bound else {},
                         'url': reverse('events:submit_activity', args=[token])}
+        elif setup.activity_missed:
+            activity = {'state': 'missed'}
         else:
-            activity = {'state': 'later', 'activityOpenSoon': setup.activity_available}
-        activity['issuesCertificates'] = setup.issues_certificates
+            activity = {'state': 'later'}
+        activity.update({
+            'name': setup.activity_name,
+            'issuesCertificates': setup.issues_certificates,
+            'byAttendance': setup.earned_by_attendance,
+            'opensAt': setup.activity_opens_at,
+            'closesAt': setup.activity_deadline,
+            'windowHours': setup.event_type.survey_window_hours if setup.has_survey_window else None,
+        })
     else:
         activity = None
 

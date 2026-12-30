@@ -1,6 +1,7 @@
 """JELTAN data shaped as props for the React journal pages."""
 from django.template.loader import render_to_string
 from django.urls import reverse
+from django.utils import timezone
 
 from .models import Issue, JournalRole, JournalSettings
 
@@ -39,7 +40,7 @@ def head(request, **context):
 
 
 def issue_date(issue):
-    return issue.published_at.strftime('%B %Y') if issue.published_at else str(issue.year)
+    return timezone.localtime(issue.published_at).strftime('%B %Y') if issue.published_at else str(issue.year)
 
 
 def issue_citation(issue):

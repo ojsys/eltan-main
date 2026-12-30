@@ -7,6 +7,7 @@ import {
 import { AppLink } from '../../lib/links'
 import { formatDate } from '../../lib/format'
 import { Badge, ButtonLink, Card, Container, cx } from '../../components/ui'
+import { formatMoment, timeLeft } from '../../lib/categories'
 import { EventBadge, WebinarYear } from '../../components/EventBadge'
 
 /* ---- pieces ------------------------------------------------------------ */
@@ -230,9 +231,10 @@ export default function Dashboard({
             </Notice>
           )}
           {activitiesDue.map((a) => (
-            <Notice key={a.url} icon={ClipboardCheck} title={`Get your certificate for ${a.title}`}
-              action={<ButtonLink href={a.url} size="sm">Complete the activity <ArrowRight className="size-4" aria-hidden /></ButtonLink>}>
-              Complete the short post-event activity. You’ll need the attendance code announced during the session.
+            <Notice key={a.url} icon={ClipboardCheck} title={a.earns ? `Get your certificate for ${a.title}` : `How was ${a.title}?`}
+              action={<ButtonLink href={a.url} size="sm">{a.earns ? 'Complete it now' : 'Give feedback'} <ArrowRight className="size-4" aria-hidden /></ButtonLink>}>
+              Complete the short {a.name.toLowerCase()}.{a.needsCode && ' You’ll need the attendance code announced during the session.'}
+              {a.closesAt && <> <strong>{timeLeft(a.closesAt)} left</strong>: it closes on {formatMoment(a.closesAt)}{a.earns && ', and the certificate and badge can’t be earned after that'}.</>}
             </Notice>
           ))}
           {verification === 'pending' && (
@@ -358,7 +360,7 @@ export default function Dashboard({
                     ))}
                   </ul>
                 ) : webinarProgress && !lockedBadges && (
-                  <p className="text-sm text-stone-500">Attend an ELTAN webinar and complete its short activity to earn your first badge. Badges appear here and on your eProfile.</p>
+                  <p className="text-sm text-stone-500">Attend an ELTAN webinar and complete its short survey within 48 hours to earn your first badge. Badges appear here and on your eProfile.</p>
                 )}
                 {registrations.length > 0 && (
                   <ul className={cx('divide-y divide-line', (badges.length > 0 || lockedBadges > 0) && 'mt-4')}>

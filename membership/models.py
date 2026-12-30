@@ -105,7 +105,7 @@ def validate_eltan_year(value):
 
 def eltan_year_for_date(on_date=None):
     """Return the ELTAN year label covering ``on_date`` (defaults to today)."""
-    on_date = on_date or timezone.now().date()
+    on_date = on_date or timezone.localdate()
     if on_date.month >= ELTAN_YEAR_START_MONTH:
         start_year = on_date.year
     else:
@@ -209,7 +209,7 @@ class ELTANYearSetting(models.Model):
         active = cls.objects.filter(is_active=True).first()
         if active:
             return active
-        today = timezone.now().date()
+        today = timezone.localdate()
         covering = cls.objects.filter(start_date__lte=today, end_date__gte=today).first()
         return covering or cls.objects.order_by('-eltan_year').first()
 
@@ -461,7 +461,7 @@ class Subscription(models.Model):
 
         start_date, end_date = ELTANYearSetting.dates_for(label)
 
-        subscribed_on = self.start_date or timezone.now().date()
+        subscribed_on = self.start_date or timezone.localdate()
         if end_date and end_date < subscribed_on:
             is_renewal = False   # a past year: its own dates, nothing else
         if is_renewal is None:
@@ -469,7 +469,7 @@ class Subscription(models.Model):
         if is_renewal:
             # start_date is auto_now_add, so on a new row it is only populated
             # after the insert — today is the day of subscription either way.
-            subscribed_on = self.start_date or timezone.now().date()
+            subscribed_on = self.start_date or timezone.localdate()
             end_date = subscribed_on + timedelta(days=RENEWAL_DURATION_DAYS)
 
         return {
@@ -496,7 +496,7 @@ class Subscription(models.Model):
         # raising — this used to 500 the whole certificates page.
         if not self.start_date or not self.end_date:
             return False
-        today = timezone.now().date()
+        today = timezone.localdate()
         return (
             self.payment_status == 'paid' and
             self.start_date <= today <= self.end_date
@@ -800,14 +800,14 @@ class EltanConference(models.Model):
     
     @property
     def is_open_for_registration(self):
-        today = timezone.now().date()
+        today = timezone.localdate()
         return self.registration_start <= today <= self.registration_end
     
     @property
     def is_early_bird_active(self):
         if not self.early_bird_end:
             return False
-        return timezone.now().date() <= self.early_bird_end
+        return timezone.localdate() <= self.early_bird_end
         
         
 
@@ -958,7 +958,7 @@ class EltanConferenceRegistration(models.Model):
         try:
             year = self.conference.start_date.year
         except Exception:
-            year = timezone.now().year
+            year = timezone.localdate().year
         while True:
             token = uuid.uuid4().hex[:6].upper()
             candidate = f"ELTAN-{year}-{token}"
@@ -1022,7 +1022,7 @@ class ConferenceCertificate(models.Model):
         try:
             year = self.registration.conference.start_date.year
         except Exception:
-            year = timezone.now().year
+            year = timezone.localdate().year
         while True:
             candidate = f"ELTAN-CERT-{year}-{uuid.uuid4().hex[:6].upper()}"
             if not ConferenceCertificate.objects.filter(certificate_id=candidate).exists():
@@ -1452,7 +1452,7 @@ class ExcoMember(models.Model):
             raise ValidationError("End date cannot be before start date")
 
         # Auto-archive logic: if end_date is in the past, should be archived
-        if self.end_date and self.end_date < timezone.now().date():
+        if self.end_date and self.end_date < timezone.localdate():
             self.is_active = False
             # Note: is_archived remains manual for admin control
 

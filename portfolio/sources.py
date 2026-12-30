@@ -129,7 +129,7 @@ def _articles(user):
     return [
         Entry(
             title=article.title, category=Achievement.PUBLICATION,
-            when=(article.published_at or article.created_at).date(),
+            when=timezone.localtime(article.published_at or article.created_at).date(),
             provider=journal.name, verified=True,
             description=article.issue.label if article.issue else 'Online first',
             link=article.get_absolute_url(), source='article',

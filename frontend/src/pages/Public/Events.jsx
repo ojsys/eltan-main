@@ -1,8 +1,36 @@
 import { useState } from 'react'
 import { Head, router } from '@inertiajs/react'
-import { CalendarDays, History, SlidersHorizontal, X } from 'lucide-react'
+import { CalendarDays, History, LayoutGrid, SlidersHorizontal, X } from 'lucide-react'
 import { Button, Container, EmptyState, PageHero, SectionHeader, Select, cx } from '../../components/ui'
+import { categoryIcon, categoryStyle } from '../../lib/categories'
 import { ConferenceFeature, EventCard, PastConferenceCard } from '../../components/Cards'
+
+/* Categories first: the clearest way to tell the events apart. */
+function Categories({ filters, onChoose }) {
+  const chosen = filters.types.find((t) => t.slug === filters.type)
+  const pill = 'inline-flex shrink-0 items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold ring-1 ring-inset transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600'
+  const idle = 'bg-white text-stone-700 ring-stone-300 hover:ring-stone-500'
+  return (
+    <div>
+      <div role="group" aria-label="Event category" className="flex flex-wrap gap-2">
+        <button type="button" aria-pressed={!filters.type} onClick={() => onChoose('')} className={cx(pill, filters.type ? idle : 'bg-ink text-white ring-ink')}>
+          <LayoutGrid className="size-4" aria-hidden />All events
+        </button>
+        {filters.types.map((t) => {
+          const Icon = categoryIcon(t.icon)
+          const style = categoryStyle(t.colour)
+          const active = t.slug === filters.type
+          return (
+            <button key={t.slug} type="button" aria-pressed={active} onClick={() => onChoose(t.slug)} className={cx(pill, active ? style.solid : idle)}>
+              <Icon className={cx('size-4', !active && style.text)} aria-hidden />{t.name}
+            </button>
+          )
+        })}
+      </div>
+      {chosen?.description && <p className="mt-3 text-stone-600">{chosen.description}</p>}
+    </div>
+  )
+}
 
 function Filters({ filters }) {
   const [busy, setBusy] = useState(false)
@@ -18,12 +46,12 @@ function Filters({ filters }) {
     })
   }
   return (
+    <div className="space-y-5">
+    <Categories filters={filters} onChoose={(type) => apply({ type })} />
     <div className={cx('flex flex-col gap-3 rounded-[var(--radius-card)] bg-white p-4 shadow-[var(--shadow-card)] transition sm:flex-row sm:items-end', busy && 'opacity-70')}>
       <div className="hidden items-center gap-2 self-center pr-2 text-sm font-semibold text-stone-500 lg:flex">
         <SlidersHorizontal className="size-4" aria-hidden /> Filter
       </div>
-      <Select label="Type" className="flex-1" value={filters.type} placeholder="All types"
-        options={filters.types} onChange={(e) => apply({ type: e.target.value })} />
       <Select label="Format" className="flex-1" value={filters.mode} placeholder="Online or in person"
         options={[{ value: 'online', label: 'Online' }, { value: 'in_person', label: 'In person' }]}
         onChange={(e) => apply({ mode: e.target.value })} />
@@ -38,6 +66,7 @@ function Filters({ filters }) {
         </Button>
       )}
     </div>
+    </div>
   )
 }
 
@@ -48,7 +77,7 @@ export default function Events({ conferences, pastConferences, upcoming, past, f
       <PageHero
         eyebrow="Events"
         title="Learn, meet and grow with ELTAN"
-        intro="Conferences, trainings and webinars for English language teachers. Many count towards your CPD and come with a certificate."
+        intro="Webinars, workshops, conferences and special programmes for English language teachers. Many count towards your CPD and come with a certificate."
       />
 
       {conferences.length > 0 && (
@@ -69,7 +98,7 @@ export default function Events({ conferences, pastConferences, upcoming, past, f
             </div>
           ) : (
             <EmptyState icon={CalendarDays} title={filters.active ? 'No upcoming events match these filters' : 'Nothing scheduled yet'}>
-              {filters.active ? 'Try another type, format or month.' : 'New events are announced here first. Check back soon.'}
+              {filters.active ? 'Try another category, format or month.' : 'New events are announced here first. Check back soon.'}
             </EmptyState>
           )}
 

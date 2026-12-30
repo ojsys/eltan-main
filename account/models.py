@@ -70,7 +70,7 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
         return self.first_name
 
     def __str__(self):
-        return f"{self.id} | {self.first_name} {self.last_name} | {self.email} | {self.gender} | {self.date_joined.date()} | ELTAN: {self.eltan_number or 'Not Assigned'}"
+        return f"{self.id} | {self.first_name} {self.last_name} | {self.email} | {self.gender} | {timezone.localtime(self.date_joined).date()} | ELTAN: {self.eltan_number or 'Not Assigned'}"
 
     def save(self, *args, **kwargs):
         if self.is_subscribed and not self.eltan_number:
@@ -114,7 +114,7 @@ class ImpersonationLog(models.Model):
         verbose_name_plural = 'Impersonation Logs'
 
     def __str__(self):
-        return f"{self.impersonator_email} as {self.target_email} on {self.started_at:%Y-%m-%d %H:%M}"
+        return f"{self.impersonator_email} as {self.target_email} on {timezone.localtime(self.started_at):%Y-%m-%d %H:%M}"
 
     @property
     def duration(self):

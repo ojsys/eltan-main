@@ -146,7 +146,7 @@ def dashboard(request):
             status__in=Submission.PRODUCTION_STATUSES + [Submission.ACCEPTED]
         ).count(),
         'overdue_reviews': ReviewAssignment.objects.filter(
-            status=ReviewAssignment.ACCEPTED, due_date__lt=timezone.now().date(),
+            status=ReviewAssignment.ACCEPTED, due_date__lt=timezone.localdate(),
         ).count(),
     }
 
@@ -293,7 +293,7 @@ def screen(request, pk):
                                                     for f in submission_row.files_for_round()],
                'empty': 'No files were uploaded — this alone is grounds to return the manuscript.'},
               {'title': 'Earlier screenings', 'items': [
-                  f"{'Passed' if r.passed else 'Returned'} · round {r.round} · {r.screened_at:%d %b %Y}"
+                  f"{'Passed' if r.passed else 'Returned'} · round {r.round} · {timezone.localtime(r.screened_at):%d %b %Y}"
                   for r in submission_row.screening_reports.all()]}],
     ), f'Screening — {submission_row.manuscript_id}')
 
@@ -372,7 +372,7 @@ def send_proof(request, pk):
                'Sending a new proof supersedes any earlier one still awaiting a response.'],
         parts=[{'form': form, 'columns': 1}],
         side=[{'title': 'Proof history', 'items': [
-            f'Version {p.version} — {p.get_status_display()}, sent {p.sent_at:%d %b %Y}' + (f': {p.corrections}' if p.corrections else '')
+            f'Version {p.version} — {p.get_status_display()}, sent {timezone.localtime(p.sent_at):%d %b %Y}' + (f': {p.corrections}' if p.corrections else '')
             for p in submission_row.proofs.all()]}],
     ), f'Send a proof — {submission_row.manuscript_id}')
 
@@ -922,7 +922,7 @@ def _action_lanes(submissions):
     author or a reviewer are not lanes — chasing those is a different job, and
     mixing them in is how a queue stops meaning anything.
     """
-    today = timezone.now().date()
+    today = timezone.localdate()
 
     overdue_review_ids = list(
         ReviewAssignment.objects.filter(
@@ -1011,7 +1011,7 @@ def _decision_statistics(decisions):
     )
 
     turnarounds = [
-        (decision.decided_at.date() - decision.submission.submitted_at.date()).days
+        (timezone.localtime(decision.decided_at).date() - timezone.localtime(decision.submission.submitted_at).date()).days
         for decision in decisions.select_related('submission')[:500]
         if decision.submission.submitted_at
     ]
@@ -1311,7 +1311,7 @@ def _article_form_page(request, form, formset, article):
                         'url': reverse('journal:editor_submission', args=[article.submission_id])})
     elif article.added_by_id:
         notices.append({'tone': 'info', 'title': 'Loaded by hand', 'body':
-                        f'By {article.added_by.get_full_name() or article.added_by.email} on {article.created_at:%d %b %Y}. '
+                        f'By {article.added_by.get_full_name() or article.added_by.email} on {timezone.localtime(article.created_at):%d %b %Y}. '
                         'This article has no review history in the system.'})
     if article:
         side.append({'title': 'The galley readers download', 'items': [

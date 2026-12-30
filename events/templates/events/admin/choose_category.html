@@ -1,0 +1,34 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+{% block breadcrumbs %}
+<ol class="breadcrumb float-sm-right">
+  <li class="breadcrumb-item"><a href="{% url 'admin:index' %}">{% trans 'Home' %}</a></li>
+  <li class="breadcrumb-item"><a href="{% url 'admin:membership_events_changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a></li>
+  <li class="breadcrumb-item active">Choose a category</li>
+</ol>
+{% endblock %}
+{% block content_title %}{{ title }}{% endblock %}
+{% block content %}
+<style>
+  .ec-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(270px,1fr)); gap:16px; width:100%; padding:8px; }
+  .ec-card { display:flex; flex-direction:column; background:#fff; border:1px solid #e3e0dc; border-top:5px solid var(--ec); border-radius:12px; padding:20px; color:#26221d; text-decoration:none; transition:box-shadow .15s, transform .15s; }
+  .ec-card:hover, .ec-card:focus { color:#26221d; text-decoration:none; box-shadow:0 6px 20px rgba(0,0,0,.12); transform:translateY(-2px); }
+  .ec-card:focus-visible { outline:3px solid var(--ec); outline-offset:2px; }
+  .ec-card i { color:var(--ec); font-size:1.6rem; }
+  .ec-card h2 { font-size:1.15rem; font-weight:700; margin:12px 0 6px; color:#26221d; }
+  .ec-card p { margin:0 0 12px; color:#57534e; }
+  .ec-card .ec-rule { margin:auto 0 0; padding-top:12px; border-top:1px solid #eee; font-size:.85rem; }
+  .ec-orange { --ec:#e67918; } .ec-teal { --ec:#0d9488; } .ec-indigo { --ec:#4f46e5; } .ec-rose { --ec:#e11d48; }
+  .ec-emerald { --ec:#059669; } .ec-plum { --ec:#a21caf; } .ec-slate { --ec:#475569; }
+</style>
+<div class="ec-grid">
+  {% for card in cards %}{% with c=card.category %}
+  <a class="ec-card ec-{{ c.badge_colour }}" href="{{ card.url }}">
+    <i class="fas {% if c.icon == 'screen' %}fa-desktop{% elif c.icon == 'tools' %}fa-tools{% elif c.icon == 'sparkles' %}fa-star{% elif c.icon == 'presentation' %}fa-chalkboard-teacher{% elif c.icon == 'graduation' %}fa-graduation-cap{% elif c.icon == 'people' %}fa-users{% else %}fa-calendar-alt{% endif %}" aria-hidden="true"></i>
+    <h2>{{ c.name }}</h2>
+    {% if c.description %}<p>{{ c.description }}</p>{% endif %}
+    <p class="ec-rule"><strong>Usually {{ c.get_default_mode_display|lower }}.</strong> {{ c.how_it_is_earned }}</p>
+  </a>
+  {% endwith %}{% endfor %}
+</div>
+{% endblock %}

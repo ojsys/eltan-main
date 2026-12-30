@@ -20,6 +20,21 @@ def excerpt(html, words=40):
     return Truncator(strip_tags(html or '')).words(words, html=False, truncate='…')
 
 
+def event_category(event_type):
+    """An event's category: how it looks, and how its certificate is earned."""
+    if event_type is None:
+        return None
+    return {
+        'name': event_type.name,
+        'slug': event_type.slug,
+        'colour': event_type.badge_colour,
+        'icon': event_type.icon,
+        'description': event_type.description,
+        'earnedBy': event_type.earned_by,
+        'surveyHours': event_type.survey_window_hours if event_type.has_survey_window else None,
+    }
+
+
 def event_card(event, past=False):
     from events.models import EventSetup
 
@@ -46,6 +61,8 @@ def event_card(event, past=False):
         'location': '' if setup and setup.mode == EventSetup.ONLINE else event.event_location,
         'summary': event.short_description or '',
         'type': setup.event_type.name if setup and setup.event_type_id else '',
+        'category': event_category(setup.event_type) if setup else None,
+        'issuesCertificates': bool(setup and setup.issues_certificates),
         'mode': setup.get_mode_display() if setup else '',
         'cancelled': bool(setup and setup.is_cancelled),
         'live': bool(setup and not setup.is_cancelled and setup.status() == EventSetup.ONGOING),

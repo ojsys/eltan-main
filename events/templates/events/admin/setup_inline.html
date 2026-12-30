@@ -1,0 +1,26 @@
+{# Jazzmin's stacked inline leaves out section names and descriptions; this form needs them. #}
+<div class="js-inline-admin-formset inline-group" id="{{ inline_admin_formset.formset.prefix }}-group" data-inline-type="stacked" data-inline-formset="{{ inline_admin_formset.inline_formset_data }}">
+  {{ inline_admin_formset.formset.management_form }}
+  {{ inline_admin_formset.formset.non_form_errors }}
+  {% for inline_admin_form in inline_admin_formset %}
+  <div class="inline-related{% if inline_admin_form.original %} has_original{% endif %}{% if forloop.last and inline_admin_formset.has_add_permission %} empty-form last-related{% endif %}"
+       id="{{ inline_admin_formset.formset.prefix }}-{% if forloop.last and inline_admin_formset.has_add_permission %}empty{% else %}{{ forloop.counter0 }}{% endif %}">
+    {# Django's inline script looks for a heading to put its Remove link in. #}
+    <h3 class="sr-only">{{ inline_admin_formset.opts.verbose_name_plural }}</h3>
+    {{ inline_admin_form.form.non_field_errors }}
+    {% for fieldset in inline_admin_form %}
+    <div class="card card-outline card-secondary">
+      {% if fieldset.name %}
+      <div class="card-header">
+        <h4 class="h5 mb-0"><strong>{{ fieldset.name }}</strong></h4>
+        {% if fieldset.description %}<p class="mb-0 mt-1 text-muted">{{ fieldset.description }}</p>{% endif %}
+      </div>
+      {% endif %}
+      <div class="card-body">{% include "admin/includes/fieldset.html" with card=False %}</div>
+    </div>
+    {% endfor %}
+    {% if inline_admin_form.needs_explicit_pk_field %}{{ inline_admin_form.pk_field.field }}{% endif %}
+    {% if inline_admin_form.fk_field %}{{ inline_admin_form.fk_field.field }}{% endif %}
+  </div>
+  {% endfor %}
+</div>

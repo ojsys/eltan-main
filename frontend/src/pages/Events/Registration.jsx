@@ -6,6 +6,7 @@ import { AppLink } from '../../lib/links'
 import { formatDate } from '../../lib/format'
 import { Alert, Button, ButtonLink, Card, Container, cx } from '../../components/ui'
 import { EventBadge } from '../../components/EventBadge'
+import { formatMoment, timeLeft } from '../../lib/categories'
 
 const naira = (n) => `₦${Number(n).toLocaleString('en-NG', { maximumFractionDigits: 2 })}`
 
@@ -49,6 +50,20 @@ function Activity({ activity, errors }) {
       <Button type="submit" disabled={form.processing}><Send className="size-4" aria-hidden />{form.processing ? 'Sending…' : 'Submit'}</Button>
     </form>
   )
+}
+
+/* What the attendee is told before the survey opens. */
+function later(activity) {
+  const { issuesCertificates, byAttendance, opensAt, closesAt, windowHours, name } = activity
+  if (windowHours) {
+    return `The ${name.toLowerCase()} opens here when the session ends (${formatMoment(opensAt)}) and closes ${windowHours} hours later, on ${formatMoment(closesAt)}.${issuesCertificates ? ' Note the attendance code announced during the session: you need it to earn your certificate and badge.' : ''}`
+  }
+  if (byAttendance) {
+    return issuesCertificates
+      ? 'The organisers will record your attendance. Your certificate appears here, and is emailed to you, once they issue it.'
+      : 'The organisers will record your attendance.'
+  }
+  return `${issuesCertificates ? 'After the session, a short activity will open here. Complete it to receive your certificate.' : 'The post-event activity is not open.'} We will email you when it opens.`
 }
 
 export default function Registration({ errors, event, registration, joining, certificate, revoked, activity, urls }) {
@@ -136,17 +151,30 @@ export default function Registration({ errors, event, registration, joining, cer
           <Alert tone="warning">The certificate for this registration has been withdrawn. Please contact ELTAN if you need help.</Alert>
         ) : activity && (
           <Card className="p-6">
-            <h2 className="font-bold">Post-event activity</h2>
+            <h2 className="font-bold">{activity.byAttendance && activity.state === 'later' ? 'Your certificate' : activity.name}</h2>
             {activity.state === 'done' && <p className="mt-2 text-sm text-stone-600">Thank you — your responses were recorded on {formatDate(activity.submittedAt, { day: 'numeric', month: 'long', year: 'numeric' })}.</p>}
             {activity.state === 'open' && (
               <>
-                <p className="mt-2 text-sm whitespace-pre-line text-stone-600">{activity.intro || `Complete this short activity${activity.issuesCertificates ? ' to receive your certificate' : ''}.`}</p>
+                {activity.closesAt && (
+                  <Alert tone="warning" className="mt-4">
+                    <strong>{timeLeft(activity.closesAt)} left.</strong> This closes on {formatMoment(activity.closesAt)}.
+                    {activity.issuesCertificates && !activity.byAttendance && ' After that, the certificate and badge can no longer be earned.'}
+                  </Alert>
+                )}
+                <p className="mt-4 text-sm whitespace-pre-line text-stone-600">{activity.intro || (activity.byAttendance
+                  ? 'Tell us how it went. Your certificate does not depend on this form.'
+                  : `Complete this short form${activity.issuesCertificates ? ' to receive your certificate' : ''}.`)}</p>
                 <Activity activity={activity} errors={errors} />
               </>
             )}
             {activity.state === 'later' && (
+              <p className="mt-2 text-sm text-stone-600">{later(activity)}</p>
+            )}
+            {activity.state === 'missed' && (
               <p className="mt-2 text-sm text-stone-600">
-                {activity.issuesCertificates ? 'After the session, a short activity will open here. Complete it to receive your certificate.' : 'The post-event activity is not open.'} We will email you when it opens.
+                This closed on {formatMoment(activity.closesAt)}, {activity.windowHours} hours after the session.
+                {activity.issuesCertificates && ' The certificate and badge for this event can no longer be earned.'}{' '}
+                <AppLink href="/events/" className="font-semibold text-brand-700 hover:underline">See upcoming events</AppLink>
               </p>
             )}
           </Card>

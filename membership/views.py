@@ -73,7 +73,7 @@ def home_redesigned(request):
     from frontend import serializers as ser
     from frontend.inertia import render_page
 
-    today = timezone.now().date()
+    today = timezone.localdate()
     homepage = HomePage.objects.filter(is_active=True).first()
 
     try:
@@ -311,7 +311,7 @@ def add_sigs(request):
 @login_required
 def dash(request):
     user = request.user
-    today = timezone.now().date()
+    today = timezone.localdate()
 
     # Latest subscription
     subscription = Subscription.objects.filter(user=user).order_by('-end_date').first()
@@ -479,7 +479,12 @@ def dash(request):
             'pending': [{'title': r.conference.title, 'year': r.conference.start_date.year}
                         for r in pending_certificate_registrations],
         },
-        'activitiesDue': [{'title': r.event.event_title, 'url': r.get_absolute_url()} for r in event_activities_due],
+        'activitiesDue': [{
+            'title': r.event.event_title, 'url': r.get_absolute_url(),
+            'name': r.event.setup.activity_name, 'closesAt': r.event.setup.activity_deadline,
+            'needsCode': bool(r.event.setup.attendance_code),
+            'earns': r.event.setup.issues_certificates and not r.event.setup.earned_by_attendance,
+        } for r in event_activities_due],
         'badges': [{
             **c.badge,
             'downloadUrl': reverse('events:download_certificate', args=[c.registration.token]),
@@ -575,7 +580,7 @@ def subscription(request):
             # Handle manual payment with proof upload
             payment_proof = form.cleaned_data.get('payment_proof')
 
-            if subscription and subscription.end_date < timezone.now().date():
+            if subscription and subscription.end_date < timezone.localdate():
                 # Renew existing subscription
                 subscription = renew_subscription(subscription, payment_proof, payment_amount, state_chapter, qualification_certificate, membership_type=membership_type, eltan_year=eltan_year)
                 send_subscription_receipt(subscription)
@@ -652,7 +657,7 @@ def create_subscription(user, payment_proof, payment_amount, state_chapter, qual
         qualification_certificate=qualification_certificate,
         payment_status='pending',
         eltan_year=eltan_year,
-        start_date=timezone.now().date(),
+        start_date=timezone.localdate(),
     )
 
     user.is_subscribed = True
@@ -667,7 +672,7 @@ def renew_subscription(subscription, payment_proof, payment_amount, state_chapte
     subscription.state_chapter = state_chapter
     subscription.qualification_certificate = qualification_certificate
     subscription.payment_status = 'pending'
-    subscription.start_date = timezone.now().date()
+    subscription.start_date = timezone.localdate()
     # Renew into the year the member selected; fall back to the current one.
     subscription.eltan_year = normalize_eltan_year(eltan_year) or ELTANYearSetting.current_label()
     # A renewal runs a full 365 days from the day it is taken out. This row is
@@ -835,7 +840,7 @@ def subscribe_past_year(request, eltan_year):
 # @login_required
 # def subscribe_past_year(request, eltan_year):
 #     user = request.user
-#     current_date = timezone.now().date()
+#     current_date = timezone.localdate()
 
 #     # Check if the user has an active subscription for the current ELTAN Year
 #     active_subscription = Subscription.objects.filter(
@@ -986,7 +991,7 @@ def conference_list(request):
     """Public view for listing conferences"""
     from frontend.inertia import render_page
 
-    today = timezone.now().date()
+    today = timezone.localdate()
     active = EltanConference.objects.filter(is_active=True, end_date__gte=today).first()
     past = EltanConference.objects.filter(end_date__lt=today).order_by('-start_date')[:12]
     return render_page(request, 'Conferences/List', {
@@ -1697,7 +1702,7 @@ def conference_verification(request):
     else:
         active_conference = EltanConference.objects.filter(
             is_active=True,
-            end_date__gte=timezone.now().date(),
+            end_date__gte=timezone.localdate(),
         ).first()
         conference_id = str(active_conference.pk) if active_conference else ''
     status = request.GET.get('status', 'pending')
@@ -2176,7 +2181,7 @@ def _send_certificate_link_email(request, registrations, email):
         'items': items,
         'name': registrations[0].participant_name,
         'expiry_days': CERTIFICATE_LINK_MAX_AGE // (24 * 60 * 60),
-        'year': timezone.now().year,
+        'year': timezone.localdate().year,
         'contact_email': getattr(settings, 'CONTACT_EMAIL', settings.DEFAULT_FROM_EMAIL),
     })
 
@@ -2629,7 +2634,7 @@ def generate_certs(request, subscription_id):
 
 @login_required
 def list_certificates(request):
-    current_date = timezone.now().date()
+    current_date = timezone.localdate()
 
     # Get all subscriptions for the current user
     subscriptions = Subscription.objects.filter(
@@ -2749,7 +2754,8 @@ def _event_filters(request):
         return queryset
 
     return {
-        'types': EventType.objects.all(),
+        # Retired categories stay while they still have events to find.
+        'types': EventType.objects.filter(Q(is_active=True) | Q(setups__event__is_published=True)).distinct(),
         'type': chosen_type, 'mode': chosen_mode, 'month': chosen_month,
         'active': bool(chosen_type or chosen_mode or chosen_month),
     }, apply
@@ -2760,7 +2766,7 @@ def events(request):
     from frontend import serializers as ser
     from frontend.inertia import render_page
 
-    today = timezone.now().date()
+    today = timezone.localdate()
     try:
         conferences = list(EltanConference.objects.filter(end_date__gte=today, is_active=True).order_by('start_date'))
         past_conferences = list(EltanConference.objects.filter(end_date__lt=today, is_active=True).order_by('-start_date')[:10])
@@ -2785,7 +2791,7 @@ def events(request):
         'filters': {
             'type': filters['type'], 'mode': filters['mode'], 'month': filters['month'],
             'active': filters['active'],
-            'types': [{'value': t.slug, 'label': t.name} for t in filters['types']],
+            'types': [ser.event_category(t) for t in filters['types']],
         },
     }
     return render_page(request, 'Public/Events', props, title='Events and conferences',
@@ -2936,7 +2942,7 @@ def initiate_subscription_payment(request):
             return redirect('subscribe')
 
         # Generate payment reference
-        payment_reference = f"SUB-{user.id}-{timezone.now().strftime('%Y%m%d%H%M%S')}"
+        payment_reference = f"SUB-{user.id}-{timezone.localtime().strftime('%Y%m%d%H%M%S')}"
 
         # Create or update pending subscription
         defaults = {

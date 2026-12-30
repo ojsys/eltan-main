@@ -53,9 +53,9 @@ class NetworkTestCase(TestCase):
         if member:
             subscription = Subscription.objects.create(
                 user=user, eltan_year='2026-2027', payment_status='paid', membership_type='New Membership',
-                end_date=timezone.now().date() + timedelta(days=200),
+                end_date=timezone.localdate() + timedelta(days=200),
             )
-            Subscription.objects.filter(pk=subscription.pk).update(start_date=timezone.now().date() - timedelta(days=10))
+            Subscription.objects.filter(pk=subscription.pk).update(start_date=timezone.localdate() - timedelta(days=10))
         return user
 
     def published(self, user, **fields):
@@ -208,7 +208,7 @@ class CertificateSectionTests(NetworkTestCase):
         user = self.make_user('n@example.com')
         profile = self.published(user)
         event = Events.objects.create(
-            event_title='Phonics Masterclass', event_date=timezone.now().date() + timedelta(days=3),
+            event_title='Phonics Masterclass', event_date=timezone.localdate() + timedelta(days=3),
             event_location='Online', event_desc='x',
         )
         EventSetup.objects.create(event=event, accepts_registrations=True)

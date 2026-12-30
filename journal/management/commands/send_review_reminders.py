@@ -34,7 +34,7 @@ class Command(BaseCommand):
         parser.add_argument('--dry-run', action='store_true', help='Report without sending.')
 
     def handle(self, *args, **options):
-        today = timezone.now().date()
+        today = timezone.localdate()
         horizon = today + timedelta(days=options['before'])
         quiet_until = timezone.now() - timedelta(days=options['every'])
 
