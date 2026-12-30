@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Head, usePage } from '@inertiajs/react'
 import {
-  Bell, ChevronDown, LayoutDashboard, LogOut, Menu, MessageSquare, UserRound, X, Mail, Phone, Globe,
+  Bell, ChevronDown, LayoutDashboard, PencilRuler, LogOut, Menu, MessageSquare, UserRound, X, Mail, Phone, Globe,
 } from 'lucide-react'
 import { brandIcon } from '../components/BrandIcons'
 import { AppLink, isActive } from '../lib/links'
@@ -199,6 +199,7 @@ function Header() {
                 </div>
                 <div className="pt-1.5">
                   <AppLink href="/dash/" className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium hover:bg-stone-50"><LayoutDashboard className="size-4 text-stone-500" aria-hidden />Dashboard</AppLink>
+                  {user.isStaff && <AppLink href="/staff/" className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium hover:bg-stone-50"><PencilRuler className="size-4 text-stone-500" aria-hidden />Staff dashboard</AppLink>}
                   <a href="/members/me/" className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium hover:bg-stone-50"><UserRound className="size-4 text-stone-500" aria-hidden />My eProfile</a>
                   <a href={urls.logout} className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-red-700 hover:bg-red-50"><LogOut className="size-4" aria-hidden />Sign out</a>
                 </div>

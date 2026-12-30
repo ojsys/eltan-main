@@ -73,6 +73,7 @@ INSTALLED_APPS = [
     'portfolio',
     'profiles',
     'gallery',
+    'staff',
     'frontend',
 ]
 

@@ -16,8 +16,14 @@ _INPUT_TYPES = {
 }
 
 
+class RichTextarea(forms.Textarea):
+    """HTML edited with the page's formatting toolbar (components/RichText.jsx)."""
+
+
 def _kind(field):
     widget = field.widget
+    if isinstance(widget, RichTextarea):
+        return 'richtext'
     if isinstance(widget, forms.HiddenInput):
         return 'hidden'
     if isinstance(widget, forms.CheckboxSelectMultiple):
@@ -75,6 +81,10 @@ def field_schema(bound):
         current = bound.initial if not bound.form.is_bound else None
         data['current'] = getattr(current, 'name', '') or ''
         data['value'] = ''
+        # The file already saved, also after a failed submit, so it can be shown or removed.
+        saved = bound.initial
+        data['currentUrl'] = saved.url if saved and hasattr(saved, 'url') else ''
+        data['clearable'] = bool(data['currentUrl']) and not field.required and isinstance(field.widget, forms.ClearableFileInput)
     elif kind == 'checkbox':
         data['value'] = bool(value)
     else:

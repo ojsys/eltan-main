@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { router } from '@inertiajs/react'
 import { FileCheck2, Plus, Trash2, Undo2, Upload } from 'lucide-react'
+import RichText from './RichText'
 import { Alert, Button, Field, cx } from './ui'
 
 /*
@@ -20,8 +21,26 @@ function initialValues(fields) {
   return Object.fromEntries(fields.map((f) => [f.name, f.value]))
 }
 
-function FileInput({ field, file, onChange }) {
+/* A chosen File, a list of them, or CLEAR to take away the one already saved. */
+const CLEAR = 'clear'
+
+function SavedFile({ field, onChange }) {
+  const picture = /image/.test(field.attrs?.accept || '')
   return (
+    <div className="mb-2 flex items-center gap-3">
+      {picture ? <img src={field.currentUrl} alt="" className="h-20 max-w-40 rounded-xl object-contain ring-1 ring-line" />
+        : <a href={field.currentUrl} target="_blank" rel="noopener noreferrer" className="truncate text-sm font-semibold text-brand-700 hover:underline">Open the current file</a>}
+      {field.clearable && <button type="button" onClick={() => onChange(CLEAR)} className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-sm font-semibold text-red-700 hover:bg-red-50"><Trash2 className="size-4" />Remove</button>}
+    </div>
+  )
+}
+
+function FileInput({ field, file: chosen, onChange }) {
+  const file = chosen === CLEAR ? null : chosen
+  return (
+    <>
+    {field.currentUrl && !chosen && <SavedFile field={field} onChange={onChange} />}
+    {chosen === CLEAR && <p className="mb-2 text-sm text-stone-600">It will be removed when you save. <button type="button" onClick={() => onChange(null)} className="font-semibold text-brand-700 hover:underline">Keep it</button></p>}
     <label className={cx('flex cursor-pointer items-center gap-4 rounded-2xl border-2 border-dashed p-4 transition hover:border-brand-400',
       file ? 'border-emerald-300 bg-emerald-50/50' : field.error ? 'border-red-300' : 'border-stone-300')}>
       <span className={cx('grid size-10 shrink-0 place-items-center rounded-xl', file ? 'bg-emerald-100 text-emerald-700' : 'bg-stone-100 text-stone-500')}>
@@ -29,11 +48,12 @@ function FileInput({ field, file, onChange }) {
       </span>
       <span className="min-w-0">
         <span className="block truncate text-sm font-semibold">{file ? (Array.isArray(file) ? `${file.length} files chosen` : file.name) : field.current ? `Replace ${field.current.split('/').pop()}` : 'Choose a file'}</span>
-        {field.attrs?.accept && <span className="block text-xs text-stone-500">{field.attrs.accept}</span>}
+        {field.attrs?.accept && <span className="block text-xs text-stone-500">{field.attrs.accept === 'image/*' ? 'JPG or PNG' : field.attrs.accept}</span>}
       </span>
       <input type="file" className="sr-only" multiple={field.kind === 'files'} accept={field.attrs?.accept}
         onChange={(e) => onChange(field.kind === 'files' ? [...(e.target.files || [])] : e.target.files?.[0] || null)} />
     </label>
+    </>
   )
 }
 
@@ -41,6 +61,8 @@ export function FieldControl({ field, value, file, onValue, onFile, id }) {
   const common = { id, name: field.name, required: field.required, 'aria-invalid': field.error ? true : undefined }
   switch (field.kind) {
     case 'hidden': return null
+    case 'richtext':
+      return <RichText id={id} value={value ?? ''} onChange={onValue} invalid={!!field.error} />
     case 'textarea':
       return <textarea {...common} rows={field.attrs?.rows || 4} maxLength={field.attrs?.maxlength} placeholder={field.attrs?.placeholder} value={value ?? ''} onChange={(e) => onValue(e.target.value)} className={cx(CONTROL, field.error && 'ring-red-400')} />
     case 'select':
@@ -86,7 +108,7 @@ export function FieldControl({ field, value, file, onValue, onFile, id }) {
   }
 }
 
-function FieldRow({ field, value, file, onValue, onFile, half }) {
+export function FieldRow({ field, value, file, onValue, onFile, half }) {
   const id = `f-${field.name}`
   if (field.kind === 'hidden') return null
   if (field.kind === 'checkbox') {
@@ -100,7 +122,7 @@ function FieldRow({ field, value, file, onValue, onFile, half }) {
       </div>
     )
   }
-  const wide = ['textarea', 'file', 'files', 'radio', 'checkboxes', 'multiselect'].includes(field.kind)
+  const wide = ['textarea', 'richtext', 'file', 'files', 'radio', 'checkboxes', 'multiselect'].includes(field.kind)
   return (
     <Field label={<>{field.label}{!field.required && !/optional/i.test(field.label) && <span className="font-normal text-stone-500"> (optional)</span>}</>} error={field.error} hint={field.help} id={id}
       className={wide || !half ? 'sm:col-span-2' : ''}>
@@ -109,7 +131,7 @@ function FieldRow({ field, value, file, onValue, onFile, half }) {
   )
 }
 
-function useFormState(fields) {
+export function useFormState(fields) {
   const [values, setValues] = useState(() => initialValues(fields))
   const [files, setFiles] = useState({})
   const key = useMemo(() => JSON.stringify(fields.map((f) => [f.name, f.value, f.error])), [fields])
@@ -131,9 +153,10 @@ export function FormFields({ schema, state, columns = 2 }) {
   )
 }
 
-function appendField(fd, name, field, value, file) {
+export function appendField(fd, name, field, value, file) {
   if (field.kind === 'file' || field.kind === 'files') {
-    if (Array.isArray(file)) file.forEach((x) => fd.append(name, x))
+    if (file === CLEAR) fd.append(`${name}-clear`, 'on')
+    else if (Array.isArray(file)) file.forEach((x) => fd.append(name, x))
     else if (file) fd.append(name, file)
   } else if (field.kind === 'checkbox') {
     if (value) fd.append(name, 'on')
@@ -144,7 +167,7 @@ function appendField(fd, name, field, value, file) {
   }
 }
 
-function useFormsetState(fs) {
+export function useFormsetState(fs) {
   const toRow = (row, i, existing) => ({
     key: `${i}-${Math.random()}`,
     existing,
@@ -163,7 +186,7 @@ function useFormsetState(fs) {
   return [rows, setRows, add]
 }
 
-function FormsetFields({ fs, state, title, itemLabel = 'entry', rowHeaders, fixedRows }) {
+export function FormsetFields({ fs, state, title, itemLabel = 'entry', rowHeaders, fixedRows, allowEmpty }) {
   const [rows, setRows, add] = state
   const live = rows.filter((r) => !r.deleted).length
   const update = (i, change) => setRows((list) => list.map((r, j) => (j === i ? { ...r, ...change } : r)))
@@ -185,7 +208,7 @@ function FormsetFields({ fs, state, title, itemLabel = 'entry', rowHeaders, fixe
                 <span className="block text-xs text-stone-500">{rowHeaders[i].meta}{rowHeaders[i].url && <> · <a href={rowHeaders[i].url} className="font-semibold text-brand-700 hover:underline">Edit in full</a></>}</span>
               </span>
             ) : <span className="text-xs font-bold tracking-wider text-stone-500 uppercase">{itemLabel} {i + 1}</span>}
-            {(fs.canDelete || !row.existing) && (fixedRows || live > Math.max(fs.min || 0, 1)) && (
+            {(fs.canDelete || !row.existing) && (fixedRows || live > (allowEmpty ? 0 : Math.max(fs.min || 0, 1))) && (
               <button type="button" onClick={() => (row.existing ? update(i, { deleted: true }) : setRows((list) => list.filter((_, j) => j !== i)))}
                 className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-sm font-semibold text-red-700 hover:bg-red-50"><Trash2 className="size-4" />{fixedRows ? 'Discard' : 'Remove'}</button>
             )}
@@ -208,7 +231,7 @@ function FormsetFields({ fs, state, title, itemLabel = 'entry', rowHeaders, fixe
   )
 }
 
-function appendFormset(fd, fs, rows) {
+export function appendFormset(fd, fs, rows) {
   const ordered = [...rows.filter((r) => r.existing), ...rows.filter((r) => !r.existing && !r.deleted)]
   fd.append(`${fs.prefix}-TOTAL_FORMS`, ordered.length)
   fd.append(`${fs.prefix}-INITIAL_FORMS`, fs.initial)
