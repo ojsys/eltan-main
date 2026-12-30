@@ -339,7 +339,7 @@ class ProofForm(BootstrapFormMixin, forms.ModelForm):
 
     def clean_due_date(self):
         due_date = self.cleaned_data.get('due_date')
-        if due_date and due_date < timezone.now().date():
+        if due_date and due_date < timezone.localdate():
             raise forms.ValidationError('That date has already passed.')
         return due_date
 
@@ -403,7 +403,7 @@ class ReviewerInviteForm(BootstrapFormMixin, forms.ModelForm):
 
     def clean_due_date(self):
         due_date = self.cleaned_data.get('due_date')
-        if due_date and due_date < timezone.now().date():
+        if due_date and due_date < timezone.localdate():
             raise forms.ValidationError('The due date is in the past.')
         return due_date
 
@@ -630,7 +630,7 @@ class DirectArticleForm(BootstrapFormMixin, forms.ModelForm):
         self.fields['typeset_mode'].required = False
 
         if self.instance.pk and self.instance.published_at:
-            self.fields['publication_date'].initial = self.instance.published_at.date()
+            self.fields['publication_date'].initial = timezone.localtime(self.instance.published_at).date()
 
     def clean_typeset_mode(self):
         return self.cleaned_data.get('typeset_mode') or (

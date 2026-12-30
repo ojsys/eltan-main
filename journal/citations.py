@@ -7,6 +7,8 @@ neither depends on the journal having DOIs.
 
 import re
 
+from django.utils import timezone
+
 from .models import JournalSettings
 
 
@@ -14,7 +16,7 @@ def _citation_key(article):
     """A BibTeX key: firstauthorYEARfirstword, e.g. obi2026reading."""
     author = article.authors.first()
     surname = re.sub(r'[^a-z]', '', (author.last_name if author else 'jeltan').lower()) or 'jeltan'
-    year = article.published_at.year if article.published_at else ''
+    year = timezone.localtime(article.published_at).year if article.published_at else ''
     first_word = re.sub(r'[^a-z]', '', article.title.split(' ')[0].lower()) if article.title else ''
     return f'{surname}{year}{first_word}'
 
@@ -36,7 +38,7 @@ def to_bibtex(article):
             f'{a.last_name}, {a.first_name}' for a in article.authors.all()
         )),
         ('journal', _escape_bibtex(journal.name)),
-        ('year', article.published_at.year if article.published_at else ''),
+        ('year', timezone.localtime(article.published_at).year if article.published_at else ''),
     ]
     if article.issue:
         fields += [('volume', article.issue.volume), ('number', article.issue.number)]
@@ -65,8 +67,8 @@ def to_ris(article):
     lines.append(f'TI  - {article.title}')
     lines.append(f'JO  - {journal.name}')
     if article.published_at:
-        lines.append(f'PY  - {article.published_at.year}')
-        lines.append(f'DA  - {article.published_at.strftime("%Y/%m/%d")}')
+        lines.append(f'PY  - {timezone.localtime(article.published_at).year}')
+        lines.append(f'DA  - {timezone.localtime(article.published_at).strftime("%Y/%m/%d")}')
     if article.issue:
         lines.append(f'VL  - {article.issue.volume}')
         lines.append(f'IS  - {article.issue.number}')

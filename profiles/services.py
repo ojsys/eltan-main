@@ -435,7 +435,7 @@ def _email(user, subject, template, context, text):
     if not user.email:
         return False, 'No email address'
     html = render_to_string(template, {
-        'user': user, 'year': timezone.now().year, 'site_url': settings.SITE_URL,
+        'user': user, 'year': timezone.localdate().year, 'site_url': settings.SITE_URL,
         'connections_url': _site(_connections_url()), **context,
     })
     ok, error = send_now(build_html_email(subject=subject, html_body=html, to=user.email, text_body=text))

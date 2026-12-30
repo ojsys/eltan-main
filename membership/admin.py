@@ -145,7 +145,7 @@ class MemberProfileAdmin(admin.ModelAdmin):
                 obj.state,
                 obj.country,
                 obj.date_of_birth.strftime('%Y-%m-%d') if obj.date_of_birth else '',
-                obj.created_at.strftime('%Y-%m-%d %H:%M:%S'),
+                timezone.localtime(obj.created_at).strftime('%Y-%m-%d %H:%M:%S'),
             ]
             ws.append(row)
 
@@ -282,7 +282,7 @@ class SubscriptionAdmin(admin.ModelAdmin):
         if obj.receipt_sent_at:
             return format_html(
                 '<span style="color:#16a34a; font-size:12px;" title="Sent {}">&#10003; Sent</span>',
-                obj.receipt_sent_at.strftime('%Y-%m-%d %H:%M'),
+                timezone.localtime(obj.receipt_sent_at).strftime('%Y-%m-%d %H:%M'),
             )
         if obj.receipt_error:
             return format_html(
@@ -662,7 +662,7 @@ class EltanConferenceAdmin(admin.ModelAdmin):
     def registration_status(self, obj):
         if obj.is_open_for_registration:
             return 'Open'
-        elif timezone.now().date() < obj.registration_start:
+        elif timezone.localdate() < obj.registration_start:
             return 'Not Started'
         else:
             return 'Closed'
@@ -743,7 +743,7 @@ class EltanConferenceRegistrationAdmin(admin.ModelAdmin):
             return format_html(
                 '<span style="background:#f0fdf4; color:#16a34a; border:1px solid #16a34a; padding:3px 10px; '
                 'border-radius:12px; font-size:11px; font-weight:600;" title="{}">SENT</span>',
-                obj.receipt_sent_at.strftime('%d %b %Y %H:%M'),
+                timezone.localtime(obj.receipt_sent_at).strftime('%d %b %Y %H:%M'),
             )
         return format_html(
             '<span style="background:#fef2f2; color:#dc2626; border:1px solid #dc2626; padding:3px 10px; '
@@ -901,7 +901,7 @@ class EltanConferenceRegistrationAdmin(admin.ModelAdmin):
                 'Yes' if registration.is_presenting else 'No',
                 registration.paper_title or '',
                 registration.phone or '',
-                registration.registered_at.strftime('%Y-%m-%d %H:%M:%S') if registration.registered_at else ''
+                timezone.localtime(registration.registered_at).strftime('%Y-%m-%d %H:%M:%S') if registration.registered_at else ''
             ])
         
         return response

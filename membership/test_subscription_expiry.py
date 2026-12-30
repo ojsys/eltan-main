@@ -52,7 +52,7 @@ class EltanYearExpiryTests(TestCase):
             first, None, 3000, 'LAGOS',
             membership_type='Renew Membership', eltan_year=eltan_year_for_date(),
         )
-        today = timezone.now().date()
+        today = timezone.localdate()
         self.assertEqual(renewed.end_date, today + timedelta(days=365))
         self.assertEqual(renewed.start_date, today)
 
@@ -64,7 +64,7 @@ class EltanYearExpiryTests(TestCase):
             membership_type='Renew Membership',
         )
         self.assertTrue(sub.is_renewal())
-        self.assertEqual(sub.end_date, timezone.now().date() + timedelta(days=365))
+        self.assertEqual(sub.end_date, timezone.localdate() + timedelta(days=365))
 
     def test_a_later_year_does_not_turn_an_earlier_one_into_a_renewal(self):
         # Recomputing a member's history must not read the years that came after
@@ -470,7 +470,7 @@ class PastYearPeriodTests(TestCase):
         start = int(self.past[:4])
         subscription = create_subscription(self.user, None, 3000, 'LAGOS', membership_type='Renew Membership',
                                            eltan_year=self.past)
-        self.assertEqual(subscription.start_date, timezone.now().date())   # when it was taken out
+        self.assertEqual(subscription.start_date, timezone.localdate())   # when it was taken out
         self.assertEqual((subscription.period_start, subscription.period_end), (date(start, 9, 1), date(start + 1, 8, 31)))
 
     def test_the_certificates_page_shows_the_year_not_the_day_it_was_bought(self):
@@ -489,7 +489,7 @@ class PastYearPeriodTests(TestCase):
             Subscription.objects.get(user=self.user), None, 3000, 'LAGOS',
             membership_type='Renew Membership', eltan_year=self.current,
         )
-        today = timezone.now().date()
+        today = timezone.localdate()
         self.assertEqual((renewed.period_start, renewed.period_end), (today, today + timedelta(days=365)))
 
 
@@ -502,7 +502,7 @@ class PastYearDataFixTests(TestCase):
 
         migration = importlib.import_module('membership.migrations.0067_past_year_subscription_dates')
         user = CustomUser.objects.create(email='fix@example.com')
-        today = timezone.now().date()
+        today = timezone.localdate()
         start = int(eltan_year_for_date()[:4])
         wrong = Subscription.objects.create(user=user, eltan_year=f'{start - 3}-{start - 2}', payment_status='paid',
                                             membership_type='Renew Membership', end_date=today + timedelta(days=365))

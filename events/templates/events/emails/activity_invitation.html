@@ -1,8 +1,9 @@
 {% extends 'events/emails/base.html' %}
-{% block subject %}Get your certificate{% endblock %}
-{% block heading %}Thank you for attending{% endblock %}
+{% block subject %}{% if earns %}Get your certificate{% else %}Tell us how it went{% endif %}{% endblock %}
+{% block heading %}Thank you for joining us{% endblock %}
 {% block body %}
-<p style="margin:0 0 16px;">The post-event activity for <strong>{{ event.event_title }}</strong> is now open. It takes a few minutes{% if setup.issues_certificates %}, and your certificate is issued as soon as you submit it{% endif %}.</p>
+<p style="margin:0 0 16px;">The {{ activity_name }} for <strong>{{ event.event_title }}</strong> is now open. It takes a few minutes{% if earns %}, and your certificate is issued as soon as you submit it{% endif %}.</p>
+{% if deadline %}<p style="margin:0 0 16px; padding:14px 18px; background-color:#FFF5EB; border:1px solid #F3D9BD; border-radius:14px;">It closes on <strong>{{ deadline }}</strong>.{% if earns %} After that the certificate and badge can no longer be earned.{% endif %}</p>{% endif %}
 {% if setup.attendance_code %}<p style="margin:0 0 16px;">Have the attendance code that was announced during the session ready.</p>{% endif %}
 {% endblock %}
-{% block button %}Complete the activity{% endblock %}
+{% block button %}{% if earns %}Complete it now{% else %}Give feedback{% endif %}{% endblock %}

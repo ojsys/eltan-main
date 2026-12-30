@@ -10,7 +10,7 @@ import logging
 import requests
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import F, Q
+from django.db.models import F, Max, Q
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
@@ -25,6 +25,7 @@ from .models import (
     EventCertificate,
     EventRegistration,
     EventResponse,
+    EventType,
 )
 
 MEMBERS_ONLY_MESSAGE = (
@@ -263,10 +264,15 @@ def complete_activity(registration, code, answers):
     setup = registration.event.setup
     if not registration.is_confirmed:
         raise RegistrationError('Your registration is not confirmed yet.')
-    if not setup.activity_available:
-        raise RegistrationError('The post-event activity is not open.')
     if registration.has_completed_activity:
         raise RegistrationError('You have already completed this activity.')
+    if setup.activity_missed:
+        raise RegistrationError(
+            f'The survey closed {setup.event_type.survey_window_hours} hours after the event, '
+            'so its certificate and badge can no longer be earned.'
+        )
+    if not setup.activity_available:
+        raise RegistrationError(f'The {setup.activity_name.lower()} is not open.')
     if registration.failed_code_attempts >= MAX_CODE_ATTEMPTS:
         raise RegistrationError(
             'Too many incorrect attendance codes. Please contact the organisers to have this reset.'
@@ -286,8 +292,10 @@ def complete_activity(registration, code, answers):
             EventAnswer(response=response, question=question, prompt=question.prompt, answer=text)
             for question, text in answers
         ])
-        # The attendance code is the self check-in.
-        mark_attended(registration, method=EventRegistration.SELF_CHECK_IN)
+        # The attendance code is the self check-in, except where the organisers
+        # record attendance themselves: there this is feedback and no more.
+        if not setup.earned_by_attendance:
+            mark_attended(registration, method=EventRegistration.SELF_CHECK_IN)
     return issue_certificate(registration)
 
 
@@ -321,7 +329,7 @@ def check_in_by_ticket(event, ticket_id, *, by=None):
     if not registration.is_confirmed:
         return registration, f'{registration.full_name} is not confirmed ({registration.get_status_display()}).'
     if not mark_attended(registration, by=by, method=EventRegistration.DOOR):
-        return registration, f'{registration.full_name} was already checked in at {registration.attended_at:%H:%M}.'
+        return registration, f'{registration.full_name} was already checked in at {timezone.localtime(registration.attended_at):%H:%M}.'
     return registration, f'{registration.full_name} is checked in.'
 
 
@@ -331,12 +339,15 @@ def issue_certificate(registration, *, email=True, by=None):
     """Issue the certificate a registrant has earned. Returns it, or None if they have not.
 
     Attendance is the condition: no attendance mark, no certificate, however
-    the request arrives.
+    the request arrives. Where the category sets a survey window, the survey is
+    a condition too, for staff issuing in bulk as much as for the attendee.
     """
     setup = getattr(registration.event, 'setup', None)
     if not setup or not setup.issues_certificates:
         return None
     if not registration.is_confirmed or not registration.attended:
+        return None
+    if setup.has_survey_window and not registration.has_completed_activity:
         return None
     if EventCertificate.objects.filter(registration=registration).exists():
         return None
@@ -426,7 +437,7 @@ def reissue_certificate(certificate, reason, *, by=None):
 def _send(registration, subject, template, context, text, attachments=()):
     html = render_to_string(template, {
         'registration': registration, 'event': registration.event,
-        'setup': registration.event.setup, 'year': timezone.now().year,
+        'setup': registration.event.setup, 'year': timezone.localdate().year,
         'registration_url': site_url(registration.get_absolute_url()),
         **context,
     })
@@ -438,6 +449,13 @@ def _send(registration, subject, template, context, text, attachments=()):
 
 def _when(setup):
     return f"{timezone.localtime(setup.start):%A %d %B %Y, %H:%M}"
+
+
+def _deadline(setup):
+    """The survey's deadline as an email should state it, in Nigerian time, or ''."""
+    if not setup.activity_deadline:
+        return ''
+    return f"{timezone.localtime(setup.activity_deadline):%A %d %B %Y, %H:%M} (Nigerian time)"
 
 
 def _where(setup):
@@ -464,13 +482,18 @@ def send_confirmation(registration):
     lines += _where(setup)
     if setup.joining_instructions:
         lines += ['', setup.joining_instructions]
+    if setup.has_survey_window and setup.issues_certificates:
+        lines += ['', f'To earn your certificate and badge, note the attendance code announced during the session and '
+                      f'complete the {setup.activity_name.lower()} by {_deadline(setup)}. '
+                      'After that they can no longer be earned.']
     lines += [
-        '', 'Your registration page, where the post-event activity and your certificate will appear:',
+        '', 'Your registration page, where your certificate will appear:',
         site_url(registration.get_absolute_url()),
     ]
     ok, error = _send(
         registration, f'Registration confirmed: {event.event_title}',
-        'events/emails/confirmation.html', {}, '\n'.join(lines),
+        'events/emails/confirmation.html',
+        {'survey_deadline': _deadline(setup) if setup.has_survey_window else ''}, '\n'.join(lines),
     )
     EventRegistration.objects.filter(pk=registration.pk).update(
         confirmation_sent_at=timezone.now() if ok else None, confirmation_error=error or '',
@@ -480,19 +503,59 @@ def send_confirmation(registration):
 
 def send_activity_invitation(registration):
     """After the session: the activity is open, here is where to do it."""
+    setup = registration.event.setup
+    name = setup.activity_name.lower()
+    earns = setup.issues_certificates and not setup.earned_by_attendance
+    deadline = _deadline(setup)
     lines = [
         f'Hello {registration.first_name},',
         '',
-        f'Thank you for attending {registration.event.event_title}.',
-        'Complete the short post-event activity to receive your certificate:',
+        f'Thank you for joining {registration.event.event_title}.',
+        f'Complete the short {name}' + (' to receive your certificate:' if earns else ':'),
         site_url(registration.get_absolute_url()),
-        '',
-        "You will need the attendance code announced during the session.",
     ]
-    return _send(
-        registration, f'Get your certificate: {registration.event.event_title}',
-        'events/emails/activity_invitation.html', {}, '\n'.join(lines),
+    if deadline:
+        lines += ['', f'It closes on {deadline}.'
+                  + (' After that the certificate and badge can no longer be earned.' if earns else '')]
+    if setup.attendance_code:
+        lines += ['', 'You will need the attendance code announced during the session.']
+    subject = f'Get your certificate: {registration.event.event_title}' if earns \
+        else f'How was {registration.event.event_title}?'
+    ok, error = _send(
+        registration, subject, 'events/emails/activity_invitation.html',
+        {'activity_name': name, 'earns': earns, 'deadline': deadline}, '\n'.join(lines),
     )
+    if ok:
+        EventRegistration.objects.filter(pk=registration.pk).update(survey_invited_at=timezone.now())
+    return ok, error
+
+
+def due_survey_invitations(now=None):
+    """Confirmed registrants whose survey window is open and who have been neither invited nor done it."""
+    from datetime import timedelta
+
+    now = now or timezone.now()
+    longest = EventType.objects.filter(earned_by=EventType.BY_SURVEY).aggregate(Max('survey_window_hours'))
+    hours = longest['survey_window_hours__max']
+    if not hours:
+        return []
+    # Narrow in the database, then let the setup decide exactly.
+    floor = now - timedelta(hours=hours)
+    first_day = (floor - timedelta(days=1)).date()
+    just_ended = (
+        Q(event__setup__ends_at__gte=floor, event__setup__ends_at__lte=now)
+        | Q(event__setup__ends_at__isnull=True) & (
+            Q(event__event_date__gte=first_day) | Q(event__event_end_date__gte=first_day))
+    )
+    candidates = (
+        EventRegistration.objects
+        .filter(just_ended, status=EventRegistration.CONFIRMED, survey_invited_at__isnull=True,
+                response__isnull=True, event__is_published=True, event__setup__is_cancelled=False,
+                event__setup__event_type__earned_by=EventType.BY_SURVEY,
+                event__setup__event_type__survey_window_hours__isnull=False)
+        .select_related('event__setup__event_type')
+    )
+    return [r for r in candidates if r.event.setup.activity_available]
 
 
 def send_certificate_ready(registration, certificate):

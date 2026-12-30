@@ -1,4 +1,5 @@
-import { Award, BadgeCheck, GraduationCap, MonitorPlay, Presentation, Trophy, Users } from 'lucide-react'
+import { BadgeCheck, Trophy } from 'lucide-react'
+import { categoryIcon } from '../lib/categories'
 import { AppLink } from '../lib/links'
 import { cx } from './ui'
 
@@ -15,14 +16,13 @@ const PALETTES = {
   indigo: ['#b4bcfd', '#4f46e5', '#2b2775'],
   rose: ['#fdb0ba', '#e11d48', '#7c1230'],
   emerald: ['#86e9c1', '#059669', '#064e3b'],
+  plum: ['#f0abfc', '#a21caf', '#5b0f63'],
   slate: ['#d5dde8', '#475569', '#1e293b'],
   gold: ['#fde68a', '#c9971c', '#7a5208'],
 }
 
-const ICONS = {
-  webinar: MonitorPlay, seminar: Presentation, training: GraduationCap, conference: Users,
-  professional: BadgeCheck, award: Trophy,
-}
+// Awards have their own icons; event badges take their category's.
+const AWARD_ICONS = { professional: BadgeCheck, award: Trophy }
 
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
 
@@ -51,7 +51,7 @@ export function EventBadge({ badge, className, title }) {
     return <img src={badge.image} alt={label} className={cx('aspect-square object-contain drop-shadow-sm', className)} loading="lazy" />
   }
   const [light, mid, dark] = PALETTES[badge.colour] || PALETTES.orange
-  const Icon = ICONS[badge.kindSlug] || Award
+  const Icon = AWARD_ICONS[badge.kindSlug] || categoryIcon(badge.icon)
   const { year, month } = heldParts(badge.held)
   const gid = `eb-${badge.id}`
   return (

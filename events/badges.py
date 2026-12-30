@@ -41,6 +41,7 @@ def badge(certificate):
         'kindSlug': event_type.slug if event_type else '',
         'label': (setup.badge_label if setup else '') or (event_type.name if event_type else 'ELTAN event'),
         'colour': event_type.badge_colour if event_type else 'orange',
+        'icon': event_type.icon if event_type else 'calendar',
         'image': image,
         'held': event.event_date,
         'cpdHours': float(certificate.cpd_hours) if certificate.cpd_hours else None,

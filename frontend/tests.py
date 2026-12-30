@@ -61,7 +61,7 @@ class AdapterTests(TestCase):
 
 class PublicPageTests(TestCase):
     def test_home_page_props(self):
-        Events.objects.create(event_title='Phonics Webinar', event_date=timezone.now().date() + timedelta(days=7),
+        Events.objects.create(event_title='Phonics Webinar', event_date=timezone.localdate() + timedelta(days=7),
                               event_location='Online', event_desc='<p>x</p>')
         News.objects.create(headline='Conference recap', author='ELTAN', content='<p>Hi</p>')
         page = self.client.get(reverse('home')).inertia
@@ -140,7 +140,7 @@ class MemberPageTests(TestCase):
             email='ada@example.com', password='right-pass-123', first_name='Ada', last_name='Obi', gender='Female')
         MemberProfile.objects.get_or_create(user=self.user)
         self.client.force_login(self.user)
-        today = timezone.now().date()
+        today = timezone.localdate()
         self.current = Subscription.objects.create(
             user=self.user, eltan_year='2026-2027', payment_status='paid', certificate_status='approved')
         Subscription.objects.filter(pk=self.current.pk).update(
@@ -302,3 +302,41 @@ class FormSchemaTests(TestCase):
         self.assertIn('authors-TOTAL_FORMS', schema['management'])
         self.assertTrue(schema['rows'])
         self.assertTrue(any('__prefix__' in f['name'] for f in schema['empty']['fields']))
+
+
+class NigerianTimeTests(TestCase):
+    """The site keeps Nigerian time: typed, shown and counted in days."""
+
+    def test_a_time_typed_in_the_admin_is_nigerian(self):
+        from datetime import timezone as dt_timezone
+        from django import forms
+
+        value = forms.DateTimeField().clean('2027-03-10 16:00')
+        self.assertEqual(value.astimezone(dt_timezone.utc).hour, 15)
+
+    def test_the_day_turns_at_nigerian_midnight(self):
+        from datetime import date, datetime, timezone as dt_timezone
+        from unittest.mock import patch
+        from django.utils import timezone
+
+        with patch.object(timezone, 'now', return_value=datetime(2027, 3, 9, 23, 30, tzinfo=dt_timezone.utc)):
+            self.assertEqual(timezone.localdate(), date(2027, 3, 10))
+
+    def test_a_date_chosen_for_an_article_is_the_date_cited(self):
+        from datetime import datetime
+        from types import SimpleNamespace
+        from django.utils import timezone
+        from journal import props
+
+        # Midnight in Nigeria is still the day, month and year before in UTC.
+        issue = SimpleNamespace(published_at=timezone.make_aware(datetime(2027, 1, 1)), year=2027)
+        self.assertEqual(props.issue_date(issue), 'January 2027')
+
+    def test_mysql_converts_by_offset_not_by_zone_name(self):
+        from eltanweb.mysql.base import DatabaseWrapper
+        from django.db import connection
+
+        mysql = DatabaseWrapper({**connection.settings_dict, 'ENGINE': 'eltanweb.mysql', 'OPTIONS': {}})
+        sql, params = mysql.ops.datetime_cast_date_sql('created_at', (), 'Africa/Lagos')
+        self.assertEqual((sql, params), ('DATE(CONVERT_TZ(created_at, %s, %s))', ('+00:00', '+01:00')))
+        self.assertEqual(mysql.ops.datetime_cast_date_sql('created_at', (), 'UTC')[0], 'DATE(created_at)')

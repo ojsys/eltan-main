@@ -1,21 +1,23 @@
 import { useState } from 'react'
-import { ArrowRight, ArrowUpRight, CalendarDays, MapPin, Newspaper, CalendarRange } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, Award, CalendarDays, MapPin, Newspaper, CalendarRange } from 'lucide-react'
 import { AppLink } from '../lib/links'
 import { dateParts, formatDate, formatRange } from '../lib/format'
 import { Badge, ButtonLink, Card, cx } from './ui'
+import { CategoryChip } from './CategoryChip'
+import { categoryIcon, categoryStyle } from '../lib/categories'
 
-function Cover({ image, alt, muted, className, children }) {
+function Cover({ image, alt, muted, className, children, gradient = 'from-brand-400 via-brand-500 to-brand-700', icon: Icon = CalendarDays }) {
   const [broken, setBroken] = useState(false)
   if (broken) image = null
   return (
-    <div className={cx('relative overflow-hidden bg-gradient-to-br from-brand-400 via-brand-500 to-brand-700', className)}>
+    <div className={cx('relative overflow-hidden bg-gradient-to-br', gradient, className)}>
       {image ? (
         <img src={image} alt={alt} loading="lazy" onError={() => setBroken(true)}
           className={cx('size-full object-cover transition duration-500 group-hover:scale-[1.04]', muted && 'saturate-[.6]')} />
       ) : (
         <div className="grid size-full place-items-center">
           <div aria-hidden className="absolute inset-0 bg-[radial-gradient(circle_at_20%_20%,rgb(255_255_255/0.25),transparent_45%)]" />
-          <CalendarDays className="size-12 text-white/80" aria-hidden />
+          <Icon className="size-12 text-white/80" aria-hidden />
         </div>
       )}
       {children}
@@ -25,9 +27,12 @@ function Cover({ image, alt, muted, className, children }) {
 
 export function EventCard({ event }) {
   const { day, month } = dateParts(event.start)
+  const { category } = event
+  const style = category && categoryStyle(category.colour)
   return (
     <Card as="article" interactive className="group relative flex flex-col overflow-hidden">
-      <Cover image={event.image} alt="" muted={event.past} className="aspect-[16/9]">
+      <Cover image={event.image} alt="" muted={event.past} className="aspect-[16/9]"
+        gradient={style?.cover} icon={category ? categoryIcon(category.icon) : undefined}>
         <div className="absolute top-3 left-3 grid w-14 place-items-center rounded-2xl bg-white/95 py-1.5 text-center shadow-sm backdrop-blur">
           <span className="text-[0.65rem] font-bold tracking-wider text-brand-600 uppercase">{month}</span>
           <span className="-mt-0.5 text-xl leading-none font-extrabold">{day}</span>
@@ -37,9 +42,10 @@ export function EventCard({ event }) {
           {event.cancelled && <Badge tone="danger">Cancelled</Badge>}
         </div>
       </Cover>
+      {style && <div aria-hidden className={cx('h-1.5', style.bar, event.past && 'opacity-50')} />}
       <div className="flex flex-1 flex-col p-5">
         <div className="mb-3 flex flex-wrap gap-1.5">
-          {event.type && <Badge>{event.type}</Badge>}
+          {category && <CategoryChip category={category} />}
           {event.mode && <Badge tone="neutral">{event.mode}</Badge>}
           {event.membersOnly && <Badge tone="neutral">Members only</Badge>}
         </div>
@@ -50,6 +56,9 @@ export function EventCard({ event }) {
         <div className="mt-4 space-y-1.5 text-sm text-stone-600">
           <p className="flex items-center gap-2"><CalendarRange className="size-4 shrink-0 text-brand-500" aria-hidden />{formatRange(event.start, event.end)}</p>
           {event.location && <p className="flex items-center gap-2"><MapPin className="size-4 shrink-0 text-brand-500" aria-hidden /><span className="truncate">{event.location}</span></p>}
+          {!event.past && event.issuesCertificates && category?.surveyHours && (
+            <p className="flex items-center gap-2"><Award className="size-4 shrink-0 text-brand-500" aria-hidden />Badge: survey within {category.surveyHours} hours</p>
+          )}
         </div>
         <div className="relative z-10 mt-auto flex items-center gap-2 pt-5">
           {event.registerUrl ? (

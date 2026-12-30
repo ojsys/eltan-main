@@ -12,10 +12,11 @@ The path an attendee takes:
    confirm when the payment does.
 2. **Attend.** Confirmed registrants are sent the joining link. During the
    session the facilitator announces an attendance code.
-3. **Complete the post-event activity**: the code, plus a short feedback and
-   reflection form. That submission is the evidence a certificate rests on —
-   it shows the person was there and engaged, which a registration alone does
-   not.
+3. **Earn it**, in the way the event's category (EventType) sets. A webinar is
+   earned with the post-webinar survey — the code, plus a short feedback and
+   reflection form — which opens when the webinar ends and closes 48 hours
+   later for good. Workshops and special programmes are earned by attendance
+   the organisers record. Other types keep an activity the organisers open.
 4. **Receive the certificate**, with an id anyone can verify, a badge on their
    dashboard and a link that adds it to their LinkedIn profile.
 """
@@ -26,7 +27,9 @@ import uuid
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.signing import BadSignature, Signer
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.urls import reverse
 from django.utils import timezone
@@ -49,7 +52,12 @@ def _readable_code(prefix):
     """PREFIX-YYYY-XXXXXX — short enough to read out, long enough not to guess."""
     alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
     tail = ''.join(secrets.choice(alphabet) for _ in range(6))
-    return f'{prefix}-{timezone.now().year}-{tail}'
+    return f'{prefix}-{timezone.localdate().year}-{tail}'
+
+
+def new_attendance_code():
+    """Short enough to read out twice in a webinar, with no look-alike characters."""
+    return ''.join(secrets.choice('ABCDEFGHJKMNPQRSTUVWXYZ23456789') for _ in range(6))
 
 
 class CertificateTemplate(models.Model):
@@ -90,16 +98,61 @@ class CertificateTemplate(models.Model):
 
 BADGE_COLOURS = [
     ('orange', 'ELTAN orange'), ('teal', 'Teal'), ('indigo', 'Indigo'),
-    ('rose', 'Rose'), ('emerald', 'Emerald'), ('slate', 'Slate'),
+    ('rose', 'Rose'), ('emerald', 'Emerald'), ('plum', 'Plum'), ('slate', 'Slate'),
 ]
+
+# Names the React pages know (frontend/src/lib/categories.js).
+CATEGORY_ICONS = [
+    ('screen', 'Screen (webinars)'), ('tools', 'Tools (workshops)'), ('sparkles', 'Sparkles (special programmes)'),
+    ('presentation', 'Presentation (seminars)'), ('graduation', 'Graduation cap (trainings)'),
+    ('people', 'People (conferences)'), ('calendar', 'Calendar (anything else)'),
+]
+
+EVENT_MODES = [('online', 'Online'), ('in_person', 'In person'), ('hybrid', 'Hybrid')]
 
 
 class EventType(models.Model):
-    """Webinar, Seminar, Training, Conference, Other — the list admins can edit."""
+    """An event category: Webinar, Workshop, Special Programme… — the list admins can edit.
+
+    A category is more than a label. It decides how the certificate and badge
+    are earned, how the event looks on the site, and what a new event starts with.
+    """
+
+    BY_SURVEY = 'survey'
+    BY_ATTENDANCE = 'attendance'
+    EARNED_BY_CHOICES = [
+        (BY_SURVEY, 'Completing the survey after the event'),
+        (BY_ATTENDANCE, 'Attendance recorded by the organisers'),
+    ]
 
     name = models.CharField(max_length=60, unique=True)
     slug = models.SlugField(max_length=60, unique=True)
     order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(
+        'Offered for new events', default=True, help_text='Untick to retire a category without touching its past events.',
+    )
+    description = models.CharField(
+        max_length=200, blank=True, help_text='One sentence on what this kind of event is. Shown to admins and visitors.',
+    )
+    icon = models.CharField(max_length=20, choices=CATEGORY_ICONS, default='calendar')
+    earned_by = models.CharField(
+        'Certificate and badge earned by', max_length=20, choices=EARNED_BY_CHOICES, default=BY_SURVEY,
+    )
+    survey_window_hours = models.PositiveSmallIntegerField(
+        'Survey window (hours)', null=True, blank=True, validators=[MinValueValidator(1)],
+        help_text=(
+            'With a window, the survey opens by itself when the event ends and closes this many hours later. '
+            'After that the certificate and badge can no longer be earned. '
+            'Leave blank for organisers to open and close the survey by hand.'
+        ),
+    )
+    default_mode = models.CharField(
+        'Usual format', max_length=20, choices=EVENT_MODES, default='online', help_text='What a new event starts with.',
+    )
+    default_certificate_title = models.CharField(
+        'Usual certificate title', max_length=120, default='Certificate of Participation',
+        help_text='What a new event starts with.',
+    )
     badge_colour = models.CharField(
         max_length=10, choices=BADGE_COLOURS, default='orange',
         help_text='The colour of the badge attendees of this type of event receive, unless it has its own artwork.',
@@ -115,9 +168,29 @@ class EventType(models.Model):
 
     class Meta:
         ordering = ['order', 'name']
+        verbose_name = 'Event category'
+        verbose_name_plural = 'Event categories'
 
     def __str__(self):
         return self.name
+
+    def clean(self):
+        if self.survey_window_hours and self.earned_by != self.BY_SURVEY:
+            raise ValidationError({'survey_window_hours': 'A survey window only applies when the survey earns the certificate.'})
+
+    @property
+    def has_survey_window(self):
+        return self.earned_by == self.BY_SURVEY and bool(self.survey_window_hours)
+
+    @property
+    def how_it_is_earned(self):
+        """The rule in a sentence, for admins."""
+        if self.has_survey_window:
+            return (f'A survey opens when the event ends and closes {self.survey_window_hours} hours later. '
+                    'Completing it in time earns the certificate and badge; after that they are forfeited.')
+        if self.earned_by == self.BY_ATTENDANCE:
+            return 'Organisers check people in or mark attendance, then issue the certificates and badges.'
+        return 'Organisers open an activity after the event; completing it earns the certificate and badge.'
 
 
 class EventSetup(models.Model):
@@ -126,7 +199,7 @@ class EventSetup(models.Model):
     ONLINE = 'online'
     IN_PERSON = 'in_person'
     HYBRID = 'hybrid'
-    MODE_CHOICES = [(ONLINE, 'Online'), (IN_PERSON, 'In person'), (HYBRID, 'Hybrid')]
+    MODE_CHOICES = EVENT_MODES
 
     # Status is worked out from the dates and two switches, never stored, so it
     # cannot fall out of step with the clock.
@@ -367,11 +440,47 @@ class EventSetup(models.Model):
     def registration_is_open(self):
         return not self.registration_closed_reason()
 
+    # A category with a survey window runs on the clock alone: the two activity
+    # fields above are for the other categories and are ignored here, so the
+    # window can be neither opened early nor held open.
+
+    @property
+    def has_survey_window(self):
+        return bool(self.event_type_id and self.event_type.has_survey_window)
+
+    @property
+    def earned_by_attendance(self):
+        return bool(self.event_type_id and self.event_type.earned_by == EventType.BY_ATTENDANCE)
+
+    @property
+    def activity_name(self):
+        if self.has_survey_window:
+            return f'Post-{self.event_type.name.lower()} survey'
+        return 'Feedback form' if self.earned_by_attendance else 'Post-event activity'
+
+    @property
+    def activity_opens_at(self):
+        """When the survey opens by itself, or None when organisers open it."""
+        return self.end if self.has_survey_window else None
+
+    @property
+    def activity_deadline(self):
+        """The last moment the survey is accepted, or None when there is no limit."""
+        if self.has_survey_window:
+            return self.end + datetime.timedelta(hours=self.event_type.survey_window_hours)
+        return self.activity_closes_at
+
     @property
     def activity_available(self):
-        if not self.activity_is_open:
-            return False
-        return not self.activity_closes_at or timezone.now() <= self.activity_closes_at
+        now = timezone.now()
+        if self.has_survey_window:
+            return not self.is_cancelled and self.end <= now <= self.activity_deadline
+        return self.activity_is_open and (not self.activity_closes_at or now <= self.activity_closes_at)
+
+    @property
+    def activity_missed(self):
+        """The survey window has closed for good."""
+        return self.has_survey_window and timezone.now() > self.activity_deadline
 
     def code_matches(self, entered):
         if not self.attendance_code:
@@ -486,6 +595,7 @@ class EventRegistration(models.Model):
     failed_code_attempts = models.PositiveSmallIntegerField(default=0)
     waitlisted_at = models.DateTimeField(null=True, blank=True)
     reminder_sent_at = models.DateTimeField(null=True, blank=True)
+    survey_invited_at = models.DateTimeField(null=True, blank=True)
 
     # Attendance: a certificate is only ever issued against this.
     attended_at = models.DateTimeField(null=True, blank=True)

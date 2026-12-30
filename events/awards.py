@@ -183,7 +183,7 @@ def send_award(certificate):
     first_name = (certificate.user.first_name if certificate.user else '') or certificate.recipient_name.split(' ')[0]
     subject = f'Your {certificate.certificate_title}'
     context = {'certificate': certificate, 'first_name': first_name, 'verify_url': verify_url,
-               'badge_url': badge_url, 'download_url': download_url, 'year': timezone.now().year}
+               'badge_url': badge_url, 'download_url': download_url, 'year': timezone.localdate().year}
     text = '\n'.join([
         f'Hello {first_name},', '',
         f'Congratulations. Your {certificate.certificate_title} is attached.',

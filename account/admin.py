@@ -1,6 +1,7 @@
 from django.contrib import admin
 from django.http import HttpResponse
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.html import format_html
 from .impersonation import can_impersonate
 from .models import CustomUser, ImpersonationLog
@@ -66,8 +67,8 @@ class CustomUserAdmin(admin.ModelAdmin):
                 'Yes' if user.is_active else 'No',
                 'Yes' if user.is_staff else 'No',
                 'Yes' if user.is_superuser else 'No',
-                user.date_joined.strftime('%Y-%m-%d %H:%M:%S'),
-                user.last_login.strftime('%Y-%m-%d %H:%M:%S') if user.last_login else 'Never'
+                timezone.localtime(user.date_joined).strftime('%Y-%m-%d %H:%M:%S'),
+                timezone.localtime(user.last_login).strftime('%Y-%m-%d %H:%M:%S') if user.last_login else 'Never'
             ]
             ws.append(row)
 

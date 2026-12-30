@@ -281,7 +281,7 @@ def _metadata(parent, request, article):
         _text(dc, 'dc:subject', keyword.strip())
     _text(dc, 'dc:description', article.abstract)
     _text(dc, 'dc:publisher', journal.publisher)
-    _text(dc, 'dc:date', article.published_at.strftime('%Y-%m-%d') if article.published_at else '')
+    _text(dc, 'dc:date', timezone.localtime(article.published_at).strftime('%Y-%m-%d') if article.published_at else '')
     _text(dc, 'dc:type', 'text')
     _text(dc, 'dc:type', 'article')
     _text(dc, 'dc:format', 'application/pdf' if article.pdf else 'text/html')

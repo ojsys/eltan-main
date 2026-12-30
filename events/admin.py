@@ -2,8 +2,11 @@ import csv
 
 from django import forms
 from django.contrib import admin, messages
+from django.db.models import Q
 from django.http import HttpResponse
+from django.template.response import TemplateResponse
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.html import format_html
 
 from membership.models import Events
@@ -22,14 +25,42 @@ from .models import (
     EventSetup,
     EventSpeaker,
     EventType,
+    new_attendance_code,
 )
 
 
 @admin.register(EventType)
 class EventTypeAdmin(admin.ModelAdmin):
-    list_display = ('name', 'order', 'certificate_template', 'badge_colour')
-    list_editable = ('order', 'certificate_template', 'badge_colour')
-    prepopulated_fields = {'slug': ('name',)}
+    list_display = ('name', 'order', 'earned_by', 'survey_window_hours', 'default_mode', 'badge_colour', 'is_active')
+    list_editable = ('order', 'badge_colour', 'is_active')
+    fieldsets = (
+        (None, {'fields': ('name', 'slug', 'description', 'order', 'is_active')}),
+        ('How the certificate and badge are earned', {'fields': ('earned_by', 'survey_window_hours')}),
+        ('What a new event starts with', {'fields': (
+            'default_mode', 'default_certificate_title', 'certificate_template')}),
+        ('Look', {'fields': ('icon', 'badge_colour', 'badge_image')}),
+    )
+
+    # The Yearly Professional Certificate counts events by this slug, so the
+    # webinar category can be renamed but not re-slugged or deleted.
+    @staticmethod
+    def _is_webinar(obj):
+        return bool(obj and obj.slug == awards.WEBINAR)
+
+    def get_readonly_fields(self, request, obj=None):
+        return ('slug',) if self._is_webinar(obj) else ()
+
+    def get_prepopulated_fields(self, request, obj=None):
+        return {} if obj else {'slug': ('name',)}
+
+    def has_delete_permission(self, request, obj=None):
+        return not self._is_webinar(obj) and super().has_delete_permission(request, obj)
+
+    def get_actions(self, request):
+        # Bulk deletion would go round the check above.
+        actions = super().get_actions(request)
+        actions.pop('delete_selected', None)
+        return actions
 
 
 @admin.register(CertificateTemplate)
@@ -67,26 +98,93 @@ def registrants_csv(registrations, filename='event-registrants.csv'):
         writer.writerow([
             r.event.event_title, r.first_name, r.last_name, r.email, r.phone,
             'yes' if r.is_member else 'no', r.get_status_display(), r.ticket_id or '', r.amount,
-            r.created_at.strftime('%Y-%m-%d %H:%M'), 'yes' if r.attended else 'no',
-            r.attended_at.strftime('%Y-%m-%d %H:%M') if r.attended_at else '',
+            timezone.localtime(r.created_at).strftime('%Y-%m-%d %H:%M'), 'yes' if r.attended else 'no',
+            timezone.localtime(r.attended_at).strftime('%Y-%m-%d %H:%M') if r.attended_at else '',
             r.get_attendance_method_display() if r.attended else '',
             certificate.certificate_id if certificate else '',
         ])
     return response
 
 
+def setup_of(event):
+    return getattr(event, 'setup', None) if event and event.pk else None
+
+
+def chosen_category(request, event=None):
+    """The category a form is for: the event's own, or the one picked before adding."""
+    setup = setup_of(event)
+    if setup:
+        return setup.event_type
+    slug = request.GET.get('category')
+    return EventType.objects.filter(slug=slug, is_active=True).first() if slug else None
+
+
+class EventSetupForm(forms.ModelForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if 'event_type' in self.fields:
+            field = self.fields['event_type']
+            field.required = True
+            field.label = 'Event category'
+            field.queryset = EventType.objects.filter(Q(is_active=True) | Q(pk=self.instance.event_type_id))
+
+    def clean(self):
+        data = super().clean()
+        category, start, end = data.get('event_type'), data.get('starts_at'), data.get('ends_at')
+        if start and end and end <= start:
+            self.add_error('ends_at', 'The event must end after it starts.')
+        if category and category.has_survey_window and data.get('accepts_registrations'):
+            hours = category.survey_window_hours
+            if not end and 'ends_at' not in self.errors:
+                self.add_error('ends_at', f'Give the end time: the survey opens then and closes {hours} hours later.')
+            if not (data.get('attendance_code') or '').strip():
+                self.add_error('attendance_code', 'Set a code to announce during the session. '
+                                                  'It is what shows that someone attended.')
+        return data
+
+
 class EventSetupInline(admin.StackedInline):
     model = EventSetup
+    form = EventSetupForm
+    template = 'events/admin/setup_inline.html'
     can_delete = False
     extra = 0
     max_num = 1
+    verbose_name_plural = 'Category, registration and certificate'
+
+    def get_min_num(self, request, obj=None, **kwargs):
+        # Every new event has a category; older listings without one still save.
+        return 0 if obj else 1
+
+    def get_fieldsets(self, request, obj=None):
+        category = chosen_category(request, obj)
+        fieldsets = []
+        for name, options in self.fieldsets:
+            if name == 'Post-event activity' and category:
+                if category.has_survey_window:
+                    # Opened and closed by the clock, so there are no switches to show.
+                    name = f'Post-{category.name.lower()} survey'
+                    options = {
+                        'description': category.how_it_is_earned + ' Announce the attendance code live. '
+                                       'Registrants are emailed the link and the deadline.',
+                        'fields': ('attendance_code', 'activity_intro'),
+                    }
+                elif category.earned_by == EventType.BY_ATTENDANCE:
+                    name = 'Feedback form (optional)'
+                    options = {
+                        'description': category.how_it_is_earned + ' This form only collects feedback.',
+                        'fields': ('activity_is_open', 'activity_closes_at', 'activity_intro'),
+                    }
+            fieldsets.append((name, options))
+        return fieldsets
+
     fieldsets = (
         ('Event', {'fields': (
-            ('event_type', 'mode'), ('starts_at', 'ends_at'), ('is_cancelled', 'cancellation_note'),
+            'event_type', 'mode', 'starts_at', 'ends_at', 'is_cancelled', 'cancellation_note',
         )}),
         ('Registration', {'fields': (
-            'accepts_registrations', 'registration_closes_at', ('members_only', 'waitlist_enabled'),
-            ('member_fee', 'guest_fee'), 'join_link', 'joining_instructions',
+            'accepts_registrations', 'registration_closes_at', 'members_only', 'waitlist_enabled',
+            'member_fee', 'guest_fee', 'join_link', 'joining_instructions',
         )}),
         ('Post-event activity', {
             'description': 'Open the activity during or after the session and announce the attendance code live.',
@@ -112,9 +210,7 @@ class EventQuestionInline(admin.TabularInline):
     extra = 0
     fields = ('order', 'prompt', 'kind', 'choices', 'required')
     verbose_name = 'Activity question'
-    verbose_name_plural = (
-        'Activity questions — three defaults are added when registration is first set up; edit them freely'
-    )
+    verbose_name_plural = 'Activity questions'
 
 
 class EventSpeakerInline(admin.TabularInline):
@@ -135,11 +231,63 @@ class EventsAdmin(admin.ModelAdmin):
     search_fields = ('event_title', 'event_location')
     inlines = [EventSetupInline, EventSpeakerInline, EventQuestionInline]
     actions = ['issue_certificates', 'offer_places_to_waitlist', 'export_registrants']
+    listing_fields = (
+        'event_title', 'event_date', 'event_end_date', 'event_location', 'short_description', 'event_desc',
+        'event_image', 'capacity', 'price', 'registration_link', 'is_published', 'is_featured',
+    )
+
+    def add_view(self, request, form_url='', extra_context=None):
+        """Adding starts with the category, which decides what the form then asks."""
+        if request.method == 'GET' and self.has_add_permission(request) and not chosen_category(request):
+            categories = list(EventType.objects.filter(is_active=True))
+            if categories:
+                return self._choose_category(request, categories)
+        return super().add_view(request, form_url, extra_context)
+
+    def _choose_category(self, request, categories):
+        cards = []
+        for category in categories:
+            query = request.GET.copy()
+            query['category'] = category.slug
+            cards.append({'category': category, 'url': f'?{query.urlencode()}'})
+        return TemplateResponse(request, 'events/admin/choose_category.html', {
+            **self.admin_site.each_context(request), 'opts': self.opts, 'cards': cards,
+            'title': 'What kind of event is it?', 'is_popup': '_popup' in request.GET,
+        })
+
+    def get_fieldsets(self, request, obj=None):
+        category = chosen_category(request, obj)
+        options = {'fields': self.listing_fields}
+        if category:
+            options['description'] = format_html('<strong>{}.</strong> {}', category.name, category.how_it_is_earned)
+        return ((f'{category.name} details' if category else 'Event details', options),)
+
+    def get_changeform_initial_data(self, request):
+        initial = super().get_changeform_initial_data(request)
+        category = chosen_category(request)
+        if category and category.default_mode == EventSetup.ONLINE:
+            initial.setdefault('event_location', 'Online')
+        return initial
+
+    def get_formset_kwargs(self, request, obj, inline, prefix):
+        kwargs = super().get_formset_kwargs(request, obj, inline, prefix)
+        # Only when first showing the form: given on submission too, an
+        # unchanged preset would read as "nothing entered".
+        category = chosen_category(request)
+        if request.method == 'GET' and not obj.pk and category and isinstance(inline, EventSetupInline):
+            preset = {
+                'event_type': category.pk, 'mode': category.default_mode,
+                'certificate_title': category.default_certificate_title,
+            }
+            if category.has_survey_window:
+                preset.update(accepts_registrations=True, attendance_code=new_attendance_code())
+            kwargs['initial'] = [preset]
+        return kwargs
 
     def get_queryset(self, request):
         return super().get_queryset(request).select_related('setup__event_type')
 
-    @admin.display(description='Type')
+    @admin.display(description='Category', ordering='setup__event_type__order')
     def event_type(self, obj):
         setup = getattr(obj, 'setup', None)
         return setup.event_type if setup and setup.event_type else '—'
@@ -171,9 +319,21 @@ class EventsAdmin(admin.ModelAdmin):
         self.message_user(
             request,
             f'{issued} certificate(s) issued, {emailed} emailed'
-            + ('' if issued == emailed else ' — see "Email error" on each certificate for the rest') + '.',
+            + ('' if issued == emailed else ' — see "Email error" on each certificate for the rest') + '.'
+            + self._survey_note(queryset),
             level,
         )
+
+    @staticmethod
+    def _survey_note(events):
+        """Why some attendees got nothing: they did not do the survey their category requires."""
+        without = EventRegistration.objects.filter(
+            event__in=events, status=EventRegistration.CONFIRMED, attended_at__isnull=False,
+            certificate__isnull=True, response__isnull=True,
+            event__setup__event_type__earned_by=EventType.BY_SURVEY,
+            event__setup__event_type__survey_window_hours__isnull=False,
+        ).count()
+        return f' {without} attendee(s) skipped: they have not completed the survey.' if without else ''
 
     @admin.action(description='Offer open places to the waitlist')
     def offer_places_to_waitlist(self, request, queryset):
@@ -231,6 +391,7 @@ class EventRegistrationAdmin(admin.ModelAdmin):
     search_fields = ('first_name', 'last_name', 'email', 'ticket_id', 'payment_reference', 'paystack_reference')
     readonly_fields = ('payment_reference', 'paystack_reference', 'paid_at', 'confirmed_at', 'ticket_id',
                        'confirmation_sent_at', 'confirmation_error', 'waitlisted_at', 'reminder_sent_at',
+                       'survey_invited_at',
                        'attended_at', 'attendance_method', 'attendance_marked_by', 'created_at',
                        'registration_link')
     raw_id_fields = ('user',)
@@ -276,7 +437,7 @@ class EventRegistrationAdmin(admin.ModelAdmin):
         skipped = queryset.count() - issued
         self.message_user(
             request, f'{issued} certificate(s) issued'
-            + (f'; {skipped} skipped (not marked as attended, or already have one)' if skipped else '') + '.',
+            + (f'; {skipped} skipped (not marked as attended, survey not completed, or already have one)' if skipped else '') + '.',
             messages.SUCCESS if issued else messages.WARNING,
         )
 
@@ -328,7 +489,7 @@ class EventRegistrationAdmin(admin.ModelAdmin):
             messages.SUCCESS if not failed else messages.WARNING,
         )
 
-    @admin.action(description='Email the post-event activity link (to those who have not done it)')
+    @admin.action(description='Email the survey or activity link (to those who have not done it)')
     def send_activity_invitation(self, request, queryset):
         sent = failed = skipped = 0
         for registration in queryset.filter(status=EventRegistration.CONFIRMED).select_related('event__setup'):
@@ -361,7 +522,7 @@ class EventRegistrationAdmin(admin.ModelAdmin):
             certificate = getattr(registration, 'certificate', None)
             base = [registration.event.event_title, registration.full_name, registration.email,
                     registration.ticket_id, 'yes' if registration.is_member else 'no',
-                    item.submitted_at.strftime('%Y-%m-%d %H:%M'),
+                    timezone.localtime(item.submitted_at).strftime('%Y-%m-%d %H:%M'),
                     certificate.certificate_id if certificate else '']
             for answer in item.answers.all():
                 writer.writerow(base + [answer.prompt, answer.answer])

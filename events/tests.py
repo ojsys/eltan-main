@@ -25,6 +25,7 @@ from .models import (
     EventCertificate,
     EventQuestion,
     EventRegistration,
+    EventResponse,
     EventSetup,
     EventSpeaker,
     EventType,
@@ -53,7 +54,7 @@ class EventTestCase(TestCase):
 
         self.event = Events.objects.create(
             event_title='Teaching Reading in Multilingual Classrooms',
-            event_date=timezone.now().date() + timedelta(days=7),
+            event_date=timezone.localdate() + timedelta(days=7),
             event_location='Online (Zoom)', event_desc='<p>A webinar.</p>',
         )
         self.setup = EventSetup.objects.create(
@@ -69,9 +70,9 @@ class EventTestCase(TestCase):
         )
         subscription = Subscription.objects.create(
             user=user, eltan_year='2026-2027', payment_status='paid',
-            membership_type='New Membership', end_date=timezone.now().date() + timedelta(days=200),
+            membership_type='New Membership', end_date=timezone.localdate() + timedelta(days=200),
         )
-        Subscription.objects.filter(pk=subscription.pk).update(start_date=timezone.now().date() - timedelta(days=10))
+        Subscription.objects.filter(pk=subscription.pk).update(start_date=timezone.localdate() - timedelta(days=10))
         return user
 
     def register_guest(self, email='guest@example.com', **extra):
@@ -454,7 +455,7 @@ class EventDetailsTests(EventTestCase):
     def test_the_event_types_are_seeded(self):
         self.assertEqual(
             list(EventType.objects.values_list('name', flat=True)),
-            ['Webinar', 'Seminar', 'Training', 'Conference', 'Other'],
+            ['Webinar', 'Workshop', 'Special Programme', 'Seminar', 'Training', 'Conference', 'Other'],
         )
 
     def test_status_follows_the_clock_and_the_switches(self):
@@ -497,7 +498,7 @@ class ListingTests(EventTestCase):
         self.setup.event_type = EventType.objects.get(slug='webinar')
         self.setup.save()
         self.past = Events.objects.create(
-            event_title='Assessment for Learning Training', event_date=timezone.now().date() - timedelta(days=30),
+            event_title='Assessment for Learning Training', event_date=timezone.localdate() - timedelta(days=30),
             event_location='Abuja', event_desc='<p>Training.</p>',
         )
         EventSetup.objects.create(
@@ -529,7 +530,7 @@ class ListingTests(EventTestCase):
         self.assertNotIn(self.event.event_title, self.titles(response, 'upcoming_events'))
 
     def test_a_multi_day_event_still_running_is_upcoming(self):
-        self.past.event_end_date = timezone.now().date() + timedelta(days=1)
+        self.past.event_end_date = timezone.localdate() + timedelta(days=1)
         self.past.save()
         response = self.client.get(reverse('events'))
         self.assertIn(self.past.event_title, self.titles(response, 'upcoming_events'))
@@ -863,6 +864,7 @@ class BadgeTests(EventTestCase):
         self.member = self.make_member()
         self.registration = services.register(self.event, user=self.member)[0]
         services.mark_attended(self.registration)
+        EventResponse.objects.create(registration=self.registration)
         self.certificate = services.issue_certificate(EventRegistration.objects.get(pk=self.registration.pk))
 
     def test_a_badge_is_drawn_in_its_types_colour_unless_it_has_artwork(self):
@@ -953,6 +955,7 @@ class AwardTests(EventTestCase):
             event=event, user=user, first_name=user.first_name, last_name=user.last_name, email=user.email,
             status=EventRegistration.CONFIRMED)
         services.mark_attended(registration)
+        EventResponse.objects.create(registration=registration)
         return services.issue_certificate(EventRegistration.objects.get(pk=registration.pk))
 
     def test_the_ninth_webinar_badge_earns_the_yearly_certificate(self):
@@ -1106,6 +1109,7 @@ class GuestAccessTests(EventTestCase):
             event=event, user=user, first_name='Tolu', last_name='Ade', email=email,
             status=EventRegistration.CONFIRMED)
         services.mark_attended(registration)
+        EventResponse.objects.create(registration=registration)
         return services.issue_certificate(EventRegistration.objects.get(pk=registration.pk))
 
     def subscribe(self, user):
@@ -1186,3 +1190,215 @@ class GuestAccessTests(EventTestCase):
 
         portfolio = self.client.get(reverse('portfolio:overview'))
         self.assertEqual((portfolio.status_code, portfolio.inertia['component']), (403, 'Member/MembersOnly'))
+
+
+class SurveyWindowTests(EventTestCase):
+    """A webinar's survey opens when it ends and closes 48 hours later, for good."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup.event_type = EventType.objects.get(slug='webinar')
+        self.setup.starts_at = timezone.now() + timedelta(days=7)
+        self.setup.ends_at = self.setup.starts_at + timedelta(hours=1)
+        self.setup.save()
+        self.registration = self.register_guest()
+        mail.outbox = []
+
+    def ended(self, **ago):
+        self.setup.ends_at = timezone.now() - timedelta(**ago)
+        self.setup.starts_at = self.setup.ends_at - timedelta(hours=1)
+        self.setup.save()
+        Events.objects.filter(pk=self.event.pk).update(event_date=self.setup.starts_at.date())
+
+    def submit(self, code='fluency'):
+        return self.client.post(
+            reverse('events:submit_activity', args=[self.registration.token]), self.answers_post(code), follow=True)
+
+    def state(self):
+        return self.client.get(self.registration.get_absolute_url()).inertia['props']['activity']['state']
+
+    def test_it_is_closed_before_the_end_whatever_the_switch_says(self):
+        self.open_activity()
+        self.assertEqual(self.state(), 'later')
+        self.submit()
+        self.assertFalse(EventResponse.objects.exists())
+
+    def test_it_opens_by_itself_and_earns_the_certificate(self):
+        self.ended(hours=47)
+        self.assertEqual(self.state(), 'open')
+        self.submit()
+        self.assertTrue(EventCertificate.objects.filter(registration=self.registration).exists())
+
+    def test_after_48_hours_it_is_forfeited(self):
+        self.ended(hours=48, minutes=1)
+        self.open_activity()
+        self.assertEqual(self.state(), 'missed')
+        self.assertContains(self.submit(), 'can no longer be earned')
+        self.assertFalse(EventResponse.objects.exists())
+        self.assertFalse(EventCertificate.objects.exists())
+
+    def test_staff_cannot_issue_round_the_survey(self):
+        self.ended(hours=72)
+        services.mark_attended(self.registration)
+        self.assertEqual(services.issue_certificates(self.event), (0, 0))
+
+    def test_a_cancelled_webinar_has_no_survey(self):
+        self.ended(hours=1)
+        self.setup.is_cancelled = True
+        self.setup.save()
+        self.assertFalse(self.setup.activity_available)
+
+    def run_command(self):
+        from django.core.management import call_command
+        call_command('send_event_reminders', stdout=io.StringIO())
+
+    def test_registrants_are_invited_once_with_the_deadline(self):
+        self.run_command()
+        self.assertEqual(mail.outbox, [])
+        self.ended(hours=1)
+        self.run_command()
+        self.run_command()
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('post-webinar survey', mail.outbox[0].body)
+        self.assertIn('can no longer be earned', mail.outbox[0].body)
+        self.assertIn('(Nigerian time)', mail.outbox[0].body)
+
+    def test_nobody_is_invited_once_it_has_closed_or_they_have_done_it(self):
+        self.ended(hours=49)
+        self.assertEqual(services.due_survey_invitations(), [])
+        self.ended(hours=1)
+        self.submit()
+        self.assertEqual(services.due_survey_invitations(), [])
+
+    def test_a_webinar_with_no_end_time_counts_from_the_end_of_its_day(self):
+        self.setup.starts_at = self.setup.ends_at = None
+        self.setup.save()
+        Events.objects.filter(pk=self.event.pk).update(event_date=timezone.localdate() - timedelta(days=1))
+        self.assertEqual([r.pk for r in services.due_survey_invitations()], [self.registration.pk])
+
+    def test_the_dashboard_gives_the_deadline(self):
+        member = self.make_member()
+        services.register(self.event, user=member)
+        self.ended(hours=1)
+        self.client.force_login(member)
+        due = self.client.get(reverse('dash')).inertia['props']['activitiesDue']
+        self.assertEqual(due[0]['name'], 'Post-webinar survey')
+        self.assertIsNotNone(due[0]['closesAt'])
+
+
+class WorkshopTests(EventTestCase):
+    """Workshops and special programmes are earned by recorded attendance, not a form."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup.event_type = EventType.objects.get(slug='workshop')
+        self.setup.save()
+        self.registration = self.register_guest()
+
+    def test_feedback_does_not_stand_in_for_attendance(self):
+        self.open_activity()
+        self.client.post(reverse('events:submit_activity', args=[self.registration.token]), self.answers_post())
+        self.registration.refresh_from_db()
+        self.assertTrue(EventResponse.objects.exists())
+        self.assertFalse(self.registration.attended)
+        self.assertFalse(EventCertificate.objects.exists())
+
+    def test_recorded_attendance_earns_it_without_a_form(self):
+        from . import badges
+
+        services.mark_attended(self.registration)
+        self.assertEqual(services.issue_certificates(self.event)[0], 1)
+        badge = badges.badge(EventCertificate.objects.get())
+        self.assertEqual((badge['colour'], badge['icon']), ('emerald', 'tools'))
+
+
+class CategoryAdminTests(EventTestCase):
+    """Creating an event starts with its category."""
+
+    def setUp(self):
+        super().setUp()
+        self.add = reverse('admin:membership_events_add')
+        self.client.force_login(
+            CustomUser.objects.create_superuser(email='admin@example.com', password='pw-for-tests-only'))
+
+    def initial(self, slug):
+        response = self.client.get(self.add, {'category': slug})
+        for formset in response.context['inline_admin_formsets']:
+            if formset.opts.model is EventSetup:
+                return response, formset.formset
+        self.fail('No setup form')
+
+    def post(self, slug, **changes):
+        _, formset = self.initial(slug)
+        form = formset.forms[0]
+        prefix = formset.prefix
+        data = {
+            'event_title': 'New event', 'event_date': '2027-03-10', 'event_location': 'Online',
+            'event_desc': '<p>About it</p>', 'is_published': 'on',
+            'speakers-TOTAL_FORMS': 0, 'speakers-INITIAL_FORMS': 0,
+            'questions-TOTAL_FORMS': 0, 'questions-INITIAL_FORMS': 0,
+            f'{prefix}-TOTAL_FORMS': 1, f'{prefix}-INITIAL_FORMS': 0,
+            f'{prefix}-MIN_NUM_FORMS': 1, f'{prefix}-MAX_NUM_FORMS': 1,
+        }
+        for name in form.fields:
+            value = form.get_initial_for_field(form.fields[name], name)
+            if value is not None and value is not False and value != '':
+                data[f'{prefix}-0-{name}'] = 'on' if value is True else value
+        for name, value in changes.items():
+            data[f'{prefix}-0-{name}'] = value
+        return self.client.post(f'{self.add}?category={slug}', data)
+
+    def test_the_first_step_is_choosing_a_category(self):
+        EventType.objects.filter(slug='other').update(is_active=False)
+        response = self.client.get(self.add)
+        self.assertTemplateUsed(response, 'events/admin/choose_category.html')
+        for name in ('Webinar', 'Workshop', 'Special Programme'):
+            self.assertContains(response, f'<h2>{name}</h2>')
+        self.assertNotContains(response, '<h2>Other</h2>')
+
+    def test_the_form_is_set_up_for_the_category(self):
+        response, formset = self.initial('webinar')
+        initial = formset.forms[0].initial
+        self.assertEqual(initial['mode'], 'online')
+        self.assertEqual(len(initial['attendance_code']), 6)
+        self.assertContains(response, 'Post-webinar survey')
+        self.assertNotIn('activity_is_open', formset.forms[0].fields)
+
+        response, formset = self.initial('special-programme')
+        self.assertEqual(formset.forms[0].initial['certificate_title'], 'Certificate of Completion')
+        self.assertContains(response, 'Feedback form (optional)')
+
+    def test_a_workshop_saves_with_nothing_but_its_presets(self):
+        response = self.post('workshop')
+        self.assertEqual(response.status_code, 302)
+        setup = EventSetup.objects.get(event__event_title='New event')
+        self.assertEqual((setup.event_type.slug, setup.mode), ('workshop', 'in_person'))
+
+    def test_a_webinar_needs_an_end_time_and_a_code(self):
+        response = self.post('webinar')
+        self.assertContains(response, 'Give the end time')
+        when = {'starts_at_0': '2027-03-10', 'starts_at_1': '15:00', 'ends_at_0': '2027-03-10', 'ends_at_1': '16:30'}
+        self.assertContains(self.post('webinar', attendance_code='', **when), 'Set a code')
+        self.assertContains(self.post('webinar', **{**when, 'ends_at_1': '14:00'}), 'must end after it starts')
+        self.assertEqual(self.post('webinar', **when).status_code, 302)
+        setup = EventSetup.objects.get(event__event_title='New event')
+        self.assertEqual(setup.activity_deadline - setup.ends_at, timedelta(hours=48))
+
+    def test_a_category_is_required(self):
+        self.assertContains(self.post('workshop', event_type=''), 'This field is required')
+
+    def test_the_webinar_category_cannot_be_deleted_or_reslugged(self):
+        webinar = EventType.objects.get(slug='webinar')
+        response = self.client.get(reverse('admin:events_eventtype_delete', args=[webinar.pk]))
+        self.assertEqual(response.status_code, 403)
+        page = self.client.get(reverse('admin:events_eventtype_change', args=[webinar.pk]))
+        self.assertNotIn('slug', page.context['adminform'].form.fields)
+        self.assertEqual(self.client.get(reverse('admin:events_eventtype_add')).status_code, 200)
+        self.assertEqual(self.client.get(reverse('admin:events_eventtype_changelist')).status_code, 200)
+
+    def test_the_events_page_carries_each_category(self):
+        self.setup.event_type = EventType.objects.get(slug='workshop')
+        self.setup.save()
+        props = self.client.get(reverse('events')).inertia['props']
+        self.assertEqual(props['upcoming'][0]['category']['icon'], 'tools')
+        self.assertIn('special-programme', [t['slug'] for t in props['filters']['types']])

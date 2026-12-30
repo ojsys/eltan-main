@@ -12,7 +12,11 @@
     </td></tr>
 </table>
 {% if setup.joining_instructions %}<p style="margin:0 0 16px; white-space:pre-line;">{{ setup.joining_instructions }}</p>{% endif %}
-{% if setup.issues_certificates %}
+{% if setup.issues_certificates and setup.has_survey_window %}
+<p style="margin:0 0 16px;"><strong>How to earn your certificate and badge:</strong> note the attendance code announced during the session, then complete the {{ setup.activity_name|lower }} on your registration page. It opens when the session ends and closes on <strong>{{ survey_deadline }}</strong>. After that they can no longer be earned.</p>
+{% elif setup.issues_certificates and setup.earned_by_attendance %}
+<p style="margin:0 0 16px;">The organisers will record your attendance: have your ticket ID ready. Everyone recorded as attending receives a verifiable certificate.</p>
+{% elif setup.issues_certificates %}
 <p style="margin:0 0 16px;">Your attendance will be recorded at the session — at the door, or with the attendance code announced during it, which you enter in the short activity on your registration page. Everyone recorded as attending receives a verifiable certificate.</p>
 {% endif %}
 {% endblock %}

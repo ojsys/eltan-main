@@ -19,7 +19,7 @@ ALLOWED_HOSTS = [
 # Database - MySQL for production (cPanel)
 DATABASES = {
     'default': {
-        'ENGINE': 'django.db.backends.mysql',
+        'ENGINE': 'eltanweb.mysql',  # Django's, with time zones that need no server setup
         'NAME': config('DB_NAME'),
         'USER': config('DB_USER'),
         'PASSWORD': config('DB_PASSWORD'),

@@ -453,7 +453,7 @@ class Submission(models.Model):
         Sequential within the year, derived from the highest existing id rather
         than from a count, so deleting a submission cannot cause a collision.
         """
-        year = timezone.now().year
+        year = timezone.localdate().year
         prefix = f'JELTAN-{year}-'
         last = (
             Submission.objects.filter(manuscript_id__startswith=prefix)
@@ -588,7 +588,7 @@ class Submission(models.Model):
     APC_REFERENCE_PREFIX = 'JELTAN-APC-'
 
     def new_apc_reference(self):
-        return f'{self.APC_REFERENCE_PREFIX}{self.pk}-{timezone.now().strftime("%Y%m%d%H%M%S")}'
+        return f'{self.APC_REFERENCE_PREFIX}{self.pk}-{timezone.localtime().strftime("%Y%m%d%H%M%S")}'
 
     @classmethod
     def for_apc_reference(cls, reference):
@@ -845,14 +845,14 @@ class ReviewAssignment(models.Model):
             self.is_open
             and self.status == self.ACCEPTED
             and self.due_date
-            and self.due_date < timezone.now().date()
+            and self.due_date < timezone.localdate()
         )
 
     @property
     def days_until_due(self):
         if not self.due_date:
             return None
-        return (self.due_date - timezone.now().date()).days
+        return (self.due_date - timezone.localdate()).days
 
     def accept(self):
         self.status = self.ACCEPTED
@@ -986,7 +986,7 @@ class Proof(models.Model):
 
     @property
     def is_overdue(self):
-        return bool(self.is_open and self.due_date and self.due_date < timezone.now().date())
+        return bool(self.is_open and self.due_date and self.due_date < timezone.localdate())
 
 
 class EditorialDecision(models.Model):
@@ -1547,7 +1547,7 @@ class Article(models.Model):
     def citation(self):
         """An APA-style citation for the article page and for anyone quoting it."""
         settings_row = JournalSettings.load()
-        year = self.published_at.year if self.published_at else timezone.now().year
+        year = timezone.localtime(self.published_at).year if self.published_at else timezone.localdate().year
         parts = [f"{self.author_list} ({year}). {self.title}. {settings_row.name}"]
         if self.issue:
             parts.append(f", {self.issue.volume}({self.issue.number})")

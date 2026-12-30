@@ -107,7 +107,7 @@ class ManuscriptIdTests(JournalTestCase):
     def test_ids_are_sequential_within_the_year(self):
         first = self.make_submission()
         second = self.make_submission()
-        year = timezone.now().year
+        year = timezone.localdate().year
 
         self.assertEqual(first.manuscript_id, f'JELTAN-{year}-0001')
         self.assertEqual(second.manuscript_id, f'JELTAN-{year}-0002')
@@ -123,7 +123,7 @@ class ManuscriptIdTests(JournalTestCase):
         third = self.make_submission()
 
         self.assertNotEqual(third.manuscript_id, second.manuscript_id)
-        self.assertEqual(third.manuscript_id, f'JELTAN-{timezone.now().year}-0003')
+        self.assertEqual(third.manuscript_id, f'JELTAN-{timezone.localdate().year}-0003')
 
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
@@ -757,7 +757,7 @@ class ReviewReminderCommandTests(JournalTestCase):
         assignment = self.invite_reviewer(submission)
         assignment.accept()
         ReviewAssignment.objects.filter(pk=assignment.pk).update(
-            due_date=timezone.now().date() - timedelta(days=5),
+            due_date=timezone.localdate() - timedelta(days=5),
         )
 
         self._run()
@@ -771,7 +771,7 @@ class ReviewReminderCommandTests(JournalTestCase):
         assignment = self.invite_reviewer(submission)
         assignment.accept()
         ReviewAssignment.objects.filter(pk=assignment.pk).update(
-            due_date=timezone.now().date() - timedelta(days=5),
+            due_date=timezone.localdate() - timedelta(days=5),
             reminder_sent_at=timezone.now() - timedelta(days=1),
         )
 
@@ -784,7 +784,7 @@ class ReviewReminderCommandTests(JournalTestCase):
         assignment = self.invite_reviewer(submission)
         assignment.accept()
         ReviewAssignment.objects.filter(pk=assignment.pk).update(
-            due_date=timezone.now().date() - timedelta(days=5),
+            due_date=timezone.localdate() - timedelta(days=5),
         )
 
         self._run()
@@ -1676,7 +1676,7 @@ class DirectPublicationTests(JournalTestCase):
         ))
 
         article = Article.objects.get()
-        self.assertEqual(article.published_at.date().isoformat(), '2019-06-14')
+        self.assertEqual(timezone.localtime(article.published_at).date().isoformat(), '2019-06-14')
 
     def test_a_back_issue_does_not_email_authors_years_later(self):
         self.client.force_login(self.editor_user)

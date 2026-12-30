@@ -56,7 +56,7 @@ def _send(subject, heading, intro, to, details=None, body_paragraphs=None,
         'action_url': action_url,
         'action_label': action_label,
         'footnote': footnote,
-        'year': timezone.now().year,
+        'year': timezone.localdate().year,
         'contact_email': journal.contact_email or getattr(
             settings, 'CONTACT_EMAIL', settings.DEFAULT_FROM_EMAIL
         ),

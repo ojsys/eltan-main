@@ -3,6 +3,8 @@ import {
   ArrowUpRight, Award, CalendarDays, CircleCheck, Clock, Hourglass, Lock, Mail, MapPin, Ticket, TriangleAlert, Video,
 } from 'lucide-react'
 import { AppLink } from '../../lib/links'
+import { CategoryChip } from '../../components/CategoryChip'
+import { categoryStyle, formatMoment, howToEarn } from '../../lib/categories'
 import { Badge, Button, ButtonLink, Card, Container, Html, Input, cx } from '../../components/ui'
 
 const naira = (n) => `₦${Number(n).toLocaleString('en-NG', { maximumFractionDigits: 2 })}`
@@ -123,7 +125,8 @@ export default function Detail({ event, speakers, album, signup, mine, initial, 
         <Container className="relative py-14 sm:py-20">
           <AppLink href="/events/" className="text-sm font-semibold text-stone-300 hover:text-white">← All events</AppLink>
           <div className="mt-5 flex flex-wrap gap-2">
-            <Badge tone="dark">{event.type}{event.mode ? ` · ${event.mode}` : ''}</Badge>
+            {event.category ? <CategoryChip category={event.category} solid /> : <Badge tone="dark">{event.type}</Badge>}
+            {event.mode && <Badge tone="dark">{event.mode}</Badge>}
             {event.statusLabel && <Badge tone={STATUS_TONE[event.status] || 'brand'}>{event.statusLabel}</Badge>}
           </div>
           <h1 className="mt-4 max-w-4xl text-4xl font-extrabold tracking-tight text-balance sm:text-5xl">{event.title}</h1>
@@ -186,10 +189,16 @@ export default function Detail({ event, speakers, album, signup, mine, initial, 
         <aside className="space-y-4 lg:sticky lg:top-24 lg:self-start">
           <SignupCard event={event} signup={signup} mine={mine} initial={initial} urls={urls} />
           {event.issuesCertificates && (
-            <Card className={cx('flex gap-3 p-5')}>
-              <Award className="size-6 shrink-0 text-brand-500" aria-hidden />
-              <p className="text-sm text-stone-600"><strong className="block text-ink">Certificate of participation</strong>
-                Everyone recorded as attending receives a verifiable certificate{event.cpdHours ? ` for ${event.cpdHours} CPD hour${event.cpdHours === 1 ? '' : 's'}` : ''} by email. ELTAN members also get a badge on their dashboard.</p>
+            <Card className="flex gap-3 p-5">
+              <Award className={cx('size-6 shrink-0', event.category ? categoryStyle(event.category.colour).text : 'text-brand-500')} aria-hidden />
+              <div className="space-y-2 text-sm text-stone-600">
+                <p className="font-bold text-ink">How to earn your certificate and badge</p>
+                <p>{howToEarn(event.category)}</p>
+                {event.surveyDeadline && !event.cancelled && (
+                  <p>{new Date(event.surveyDeadline) > new Date() ? 'Survey closes' : 'The survey closed on'} <strong className="text-ink">{formatMoment(event.surveyDeadline)}</strong>.</p>
+                )}
+                <p>{event.cpdHours ? `Worth ${event.cpdHours} CPD hour${event.cpdHours === 1 ? '' : 's'}. ` : ''}Badges are shown on ELTAN members’ dashboards and eProfiles.</p>
+              </div>
             </Card>
           )}
         </aside>
