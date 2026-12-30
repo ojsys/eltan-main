@@ -26,11 +26,11 @@ from . import impersonation
 # Only ever touch real, complete HTML pages.
 _INJECTABLE_TYPES = ('text/html', 'application/xhtml+xml')
 
-# The admin is closed while a session is borrowed. A superuser may impersonate a
-# staff member, and without this they could act in the admin *as* that person —
+# The admin and the staff desk are closed while a session is borrowed. A superuser
+# may impersonate a staff member, and without this they could act *as* that person —
 # payments verified, certificates revoked, all under the wrong name. Stopping
 # first takes one click and puts the actions back on the right account.
-_ADMIN_PREFIX = '/admin/'
+_STAFF_PREFIXES = ('/admin/', '/staff/')
 
 
 class ImpersonationMiddleware:
@@ -52,10 +52,10 @@ class ImpersonationMiddleware:
                 else:
                     request.impersonator = impersonator
 
-        if request.impersonator and request.path.startswith(_ADMIN_PREFIX):
+        if request.impersonator and request.path.startswith(_STAFF_PREFIXES):
             messages.warning(
                 request,
-                f"The admin is closed while you are viewing the site as "
+                f"The staff pages are closed while you are viewing the site as "
                 f"{request.user.email}. Stop first, using the red banner.",
             )
             return redirect('dash')

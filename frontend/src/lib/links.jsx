@@ -19,6 +19,7 @@ const REACT_PAGES = [
   /^\/conference\/(\d+\/(register\/|sponsor\/)?|registration\/\d+\/)$/,
   /^\/verify-conference-certificate\/[^/]+\/$/,
   /^\/staff\/conference-verification\/$/,
+  /^\/staff\/(events\/(new\/|\d+\/)?|content\/[\w-]+\/(new\/|\d+\/)?|settings\/[\w-]+\/)?$/,
   /^\/(sigs\/(\d+\/)?|add_sigs\/)$/,
   /^\/gallery\/([^/]+\/(manage\/)?)?$/,
   /^\/(resources|newsletters)\/$/,

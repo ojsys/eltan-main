@@ -44,7 +44,11 @@ def _album_for(event):
 
 def event_detail(request, pk):
     """An event's own page: what it is, and the way to register."""
-    event = _event_or_404(pk)
+    if request.user.is_staff and request.user.has_perm('membership.change_events'):
+        # Staff preview a draft at the address it will have.
+        event = get_object_or_404(Events.objects.select_related('setup'), pk=pk)
+    else:
+        event = _event_or_404(pk)
     setup = _setup(event)
 
     mine = None
