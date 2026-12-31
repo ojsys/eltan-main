@@ -44,7 +44,7 @@ class AlbumAdmin(admin.ModelAdmin):
         if not obj.pk:
             return 'Save the album, then upload photos.'
         return format_html('<a href="{}" target="_blank">Upload and arrange photos</a>',
-                           reverse('gallery:manage', args=[obj.slug]))
+                           reverse('staff:album_edit', args=[obj.pk]))
 
     def save_model(self, request, obj, form, change):
         if not change:

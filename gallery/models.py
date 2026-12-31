@@ -1,8 +1,8 @@
 """Photo albums, usually one per event (PRD 2027, Feature 3).
 
 Uploads are not stored as they arrive. Each photo is kept as two files made on
-upload: a display image no wider or taller than DISPLAY_SIZE for the full-screen
-viewer, and a small thumbnail for the grid. Re-encoding shrinks phone photos
+upload (images.py): a display image for the full-screen viewer, and a small
+thumbnail for the grid, each held to a size in pixels and in bytes. Re-encoding shrinks phone photos
 from several megabytes to a few hundred kilobytes, strips their EXIF data
 (including where they were taken), and means what is served is always a real
 image whatever the upload claimed to be.
@@ -18,9 +18,6 @@ from django.utils.text import slugify
 
 from events.models import EventType
 from membership.models import Events
-
-DISPLAY_SIZE = 2000
-THUMBNAIL_SIZE = 640
 
 
 class Album(models.Model):

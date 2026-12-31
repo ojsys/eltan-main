@@ -1,41 +1,29 @@
-from django.core.exceptions import ValidationError
-from django.core.validators import FileExtensionValidator
 from django.db.models import Max
-from PIL import Image
 
-from profiles.services import shrink_image
-
-from .models import DISPLAY_SIZE, THUMBNAIL_SIZE, Photo
-
-IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp']
-MAX_UPLOAD_BYTES = 15 * 1024 * 1024
-
-
-def check_upload(upload):
-    """Raise ValidationError unless this is a JPEG, PNG or WebP image of a sensible size."""
-    FileExtensionValidator(IMAGE_EXTENSIONS)(upload)
-    if upload.size > MAX_UPLOAD_BYTES:
-        raise ValidationError(f'{upload.name} is larger than 15 MB.')
-    try:
-        with Image.open(upload) as image:
-            image.verify()
-    except Exception as exc:                             # noqa: BLE001
-        raise ValidationError(f'{upload.name} is not an image we can read.') from exc
-    upload.seek(0)
+from .images import check_upload, lighten
+from .models import Photo
 
 
 def add_photo(album, upload, *, by=None, caption=''):
     """Check, resize and store one uploaded photo at the end of the album (GA-4)."""
     check_upload(upload)
-    display_name, display = shrink_image(upload, DISPLAY_SIZE, quality=84)
-    upload.seek(0)
-    _, thumb = shrink_image(upload, THUMBNAIL_SIZE, quality=78)
+    name, display, thumb = lighten(upload)
     last = album.photos.aggregate(last=Max('order'))['last']
     photo = Photo(album=album, caption=caption, uploaded_by=by, order=(last or 0) + 1)
-    photo.image.save(display_name, display, save=False)
-    photo.thumbnail.save(display_name, thumb, save=False)
+    photo.image.save(name, display, save=False)
+    photo.thumbnail.save(name, thumb, save=False)
     photo.save()
     return photo
+
+
+def arrange_from_post(album, post):
+    """Apply what the photo editor (components/PhotoManager.jsx) sends."""
+    def ids(name):
+        return [int(v) for v in post.getlist(name) if v.isdecimal()]
+
+    captions = {int(key[8:]): value.strip() for key, value in post.items()
+                if key.startswith('caption-') and key[8:].isdecimal()}
+    arrange(album, ids('order'), captions, next(iter(ids('cover')), None), ids('delete'))
 
 
 def arrange(album, order, captions, cover_id, delete_ids):

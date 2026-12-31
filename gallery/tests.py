@@ -5,6 +5,7 @@ import tempfile
 from datetime import date
 
 from django.contrib.auth.models import Group
+from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -15,7 +16,8 @@ from events.models import EventSetup, EventType
 from membership.models import Events
 
 from . import services
-from .models import DISPLAY_SIZE, THUMBNAIL_SIZE, Album, Photo
+from .images import DISPLAY_BYTES, DISPLAY_SIZE, MAX_UPLOAD_MB, THUMBNAIL_BYTES, THUMBNAIL_SIZE
+from .models import Album, Photo
 
 
 def jpeg(name='photo.jpg', size=(4000, 3000), exif=True):
@@ -28,6 +30,12 @@ def jpeg(name='photo.jpg', size=(4000, 3000), exif=True):
         extra['exif'] = data.tobytes()
     image.save(buffer, format='JPEG', **extra)
     return SimpleUploadedFile(name, buffer.getvalue(), content_type='image/jpeg')
+
+
+def as_upload(image, kind, name='photo.jpg', **options):
+    buffer = io.BytesIO()
+    image.save(buffer, kind, **options)
+    return SimpleUploadedFile(name, buffer.getvalue())
 
 
 class GalleryTestCase(TestCase):
@@ -62,11 +70,63 @@ class UploadTests(GalleryTestCase):
 
     def test_a_photo_is_resized_thumbnailed_and_stripped(self):
         photo = services.add_photo(self.album, jpeg(), by=self.manager)
-        self.assertEqual((photo.width, photo.height), (DISPLAY_SIZE, 1500))
+        self.assertEqual((photo.width, photo.height), (DISPLAY_SIZE, 1200))
         self.assertEqual(max(photo.thumb_width, photo.thumb_height), THUMBNAIL_SIZE)
         with Image.open(photo.image.path) as stored:
             self.assertFalse(stored.getexif())
         self.assertLess(os.path.getsize(photo.thumbnail.path), 60_000)
+
+    def test_the_busiest_photo_is_kept_within_the_size_limits(self):
+        noise = Image.frombytes('RGB', (3000, 2000), os.urandom(3000 * 2000 * 3))
+        photo = services.add_photo(self.album, as_upload(noise, 'JPEG', quality=60))
+        self.assertLessEqual(photo.image.size, DISPLAY_BYTES)
+        self.assertLessEqual(photo.thumbnail.size, THUMBNAIL_BYTES)
+        self.assertAlmostEqual(photo.width / photo.height, 1.5, places=1)
+
+    def test_a_small_photo_is_not_enlarged(self):
+        photo = services.add_photo(self.album, jpeg(size=(500, 300)))
+        self.assertEqual((photo.width, photo.height), (500, 300))
+
+    def test_a_sideways_phone_photo_is_turned_upright(self):
+        exif = Image.Exif()
+        exif[0x0112] = 6                       # Orientation: rotate 90 degrees
+        sideways = Image.new('RGB', (4000, 3000), 'red')
+        sideways.paste('blue', (0, 0, 2000, 3000))
+        photo = services.add_photo(self.album, as_upload(sideways, 'JPEG', exif=exif.tobytes()))
+        self.assertEqual((photo.width, photo.height), (1200, 1600))
+        with Image.open(photo.image.path) as stored:
+            self.assertGreater(stored.getpixel((600, 100))[2], 200)       # blue is on top
+            self.assertGreater(stored.getpixel((600, 1500))[0], 200)
+            self.assertFalse(stored.getexif())
+
+    def test_every_kind_of_picture_becomes_a_jpeg_on_white(self):
+        pictures = [
+            as_upload(Image.new('RGBA', (900, 600), (0, 0, 0, 0)), 'PNG', 'clear.png'),
+            as_upload(Image.new('RGBA', (900, 600), (0, 0, 0, 0)).convert('P'), 'PNG', 'palette.png', transparency=0),
+            as_upload(Image.new('RGBA', (900, 600), (0, 0, 0, 0)), 'WEBP', 'clear.webp'),
+            as_upload(Image.new('L', (900, 600), 255), 'JPEG', 'grey.JPG'),
+            as_upload(Image.new('CMYK', (900, 600), (0, 0, 0, 0)), 'JPEG', 'print.jpeg'),
+        ]
+        for upload in pictures:
+            with self.subTest(upload.name):
+                photo = services.add_photo(self.album, upload)
+                with Image.open(photo.image.path) as stored:
+                    self.assertEqual((stored.format, stored.mode, stored.size), ('JPEG', 'RGB', (900, 600)))
+                    self.assertGreater(min(stored.getpixel((5, 5))), 245)
+
+    def test_what_is_refused_is_named(self):
+        whole = jpeg('cut.jpg').read()
+        big = jpeg('big.jpg', (80, 60))
+        big.size = MAX_UPLOAD_MB * 1024 * 1024 + 1
+        for upload, reason in [
+            (SimpleUploadedFile('cut.jpg', whole[:len(whole) // 2]), 'cut.jpg is damaged'),
+            (big, 'big.jpg is larger than 15 MB'),
+            (SimpleUploadedFile('phone.heic', b'x'), 'phone.heic is not a JPEG'),
+            (as_upload(Image.new('1', (9000, 7000)), 'PNG', 'huge.png'), 'huge.png has too many pixels'),
+        ]:
+            with self.subTest(upload.name), self.assertRaisesMessage(ValidationError, reason):
+                services.add_photo(self.album, upload)
+        self.assertFalse(self.album.photos.exists())
 
     def test_photos_are_appended_in_order(self):
         first = services.add_photo(self.album, jpeg('a.jpg', (800, 600)))
@@ -74,8 +134,6 @@ class UploadTests(GalleryTestCase):
         self.assertEqual(list(self.album.photos.all()), [first, second])
 
     def test_not_an_image_is_refused(self):
-        from django.core.exceptions import ValidationError
-
         with self.assertRaises(ValidationError):
             services.add_photo(self.album, SimpleUploadedFile('x.jpg', b'nope', content_type='image/jpeg'))
         with self.assertRaises(ValidationError):
@@ -98,7 +156,7 @@ class UploadTests(GalleryTestCase):
             {'images': [jpeg('a.jpg', (800, 600)), jpeg('b.jpg', (800, 600)),
                         SimpleUploadedFile('c.jpg', b'bad', content_type='image/jpeg')]},
         )
-        self.assertRedirects(response, reverse('gallery:manage', args=[self.album.slug]))
+        self.assertRedirects(response, reverse('gallery:manage', args=[self.album.slug]), target_status_code=302)
         self.assertEqual(self.album.photos.count(), 2)
 
     def test_members_cannot_upload_or_manage(self):
@@ -106,6 +164,22 @@ class UploadTests(GalleryTestCase):
         self.client.force_login(member)
         self.assertEqual(self.client.post(reverse('gallery:upload', args=[self.album.slug]), {}).status_code, 403)
         self.assertEqual(self.client.get(reverse('gallery:manage', args=[self.album.slug])).status_code, 403)
+
+
+class ManagePageTests(GalleryTestCase):
+    def test_staff_are_sent_to_the_staff_desk(self):
+        self.client.force_login(self.manager)
+        response = self.client.get(reverse('gallery:manage', args=[self.album.slug]))
+        self.assertRedirects(response, reverse('staff:album_edit', args=[self.album.pk]))
+
+    def test_a_manager_without_a_staff_account_keeps_the_page_here(self):
+        self.manager.is_staff = False
+        self.manager.save()
+        self.client.force_login(self.manager)
+        page = reverse('gallery:manage', args=[self.album.slug])
+        self.assertEqual(self.client.get(page).inertia['component'], 'Gallery/Manage')
+        index = self.client.get(reverse('gallery:index')).inertia['props']
+        self.assertIsNone(index['newUrl'])
 
 
 class ArrangeTests(GalleryTestCase):

@@ -17,13 +17,20 @@ from events.models import EventRegistration, EventSetup, EventType
 from frontend import serializers as ser
 from frontend.forms import form_schema, formset_schema
 from frontend.inertia import render_page
+from gallery.images import limits
+from gallery.models import Album
+from gallery.services import arrange_from_post
+from gallery.views import photo_props
 from membership.models import EltanConferenceRegistration, Events, Subscription
 
 from .access import can, record, require, staff_required
 from .content import BY_SLUG, CONTENT, SINGLE_BY_SLUG, SINGLES
-from .forms import EventForm, SpeakerFormSet, question_formset, save_in_order, setup_of
+from .forms import AlbumForm, EventForm, SpeakerFormSet, question_formset, save_in_order, setup_of
 
 PER_PAGE = 25
+ALBUMS = {'slug': 'gallery', 'plural': 'Photo albums', 'single': 'photo album', 'icon': 'gallery',
+          'about': 'Photos from events, on the Gallery page.', 'where': '/gallery/',
+          'liveLabels': ('On the site', 'Hidden'), 'ordered': False}
 CONFIRMED = Q(registrations__status=EventRegistration.CONFIRMED)
 
 
@@ -38,8 +45,6 @@ def _may_open(user, model):
 
 
 def _desk(user):
-    from gallery.models import Album
-
     groups = [{'title': '', 'items': [{'label': 'Overview', 'url': reverse('staff:home'), 'icon': 'overview', 'exact': True}]}]
     if _may_open(user, Events):
         groups[0]['items'].append({'label': 'Events', 'url': reverse('staff:events'), 'icon': 'events'})
@@ -47,9 +52,9 @@ def _desk(user):
                for c in CONTENT if _may_open(user, c.model)]
     singles = [{'label': s.title, 'url': reverse('staff:single', args=[s.slug]), 'icon': s.icon, 'about': s.about}
                for s in SINGLES if can(user, 'change', s.model)]
+    if _may_open(user, Album):
+        content.append({'label': ALBUMS['plural'], 'url': reverse('staff:albums'), 'icon': ALBUMS['icon'], 'about': ALBUMS['about']})
     more = []
-    if can(user, 'change', Album):
-        more.append({'label': 'Gallery albums', 'url': reverse('admin:gallery_album_changelist'), 'icon': 'gallery'})
     more.append({'label': 'Conference payments', 'url': reverse('conference_verification'), 'icon': 'payments'})
     more.append({'label': 'Full admin', 'url': reverse('admin:index'), 'icon': 'admin'})
     for title, items in (('Site content', singles + content), ('More', more)):
@@ -424,6 +429,116 @@ def single_edit(request, slug):
         'action': request.path, 'deleteUrl': '', 'single': '',
         'saved': f"{type(instance).objects.values_list('updated_at', flat=True).first()}",
     }, single.title)
+
+
+# --- photo albums ------------------------------------------------------------------
+
+NO_PHOTOS = 'Add at least one photo before putting the album on the site.'
+
+
+@staff_required
+def album_list(request):
+    user = request.user
+    if not _may_open(user, Album):
+        require(user, 'view', Album)
+    query = (request.GET.get('q') or '').strip()
+    albums = Album.objects.annotate(photo_count=Count('photos')).select_related('cover')
+    if query:
+        albums = albums.filter(Q(title__icontains=query) | Q(event__event_title__icontains=query))
+    page = Paginator(albums, PER_PAGE).get_page(request.GET.get('page'))
+    editable = can(user, 'change', Album)
+    rows = [{
+        'id': album.pk, 'title': album.title, 'live': album.is_published, 'moveUrl': '',
+        'subtitle': f"{album.date:%d %b %Y}, {album.photo_count} photo{'' if album.photo_count == 1 else 's'}",
+        'image': ser.media_url(album.cover_photo.thumbnail) if album.photo_count else None,
+        'url': reverse('staff:album_edit', args=[album.pk]) if editable else album.get_absolute_url(),
+        'showUrl': reverse('staff:album_show', args=[album.pk]) if editable else '',
+    } for album in page]
+    return _page(request, 'Desk/ContentList', {
+        'content': {**ALBUMS, 'url': reverse('staff:albums')}, 'rows': rows, 'query': query, 'searchable': True,
+        'total': page.paginator.count, 'page': page.number, 'pages': page.paginator.num_pages,
+        'newUrl': reverse('staff:album_new') if can(user, 'add', Album) and editable else '',
+    }, ALBUMS['plural'])
+
+
+def _album_page(request, form, album=None):
+    props = {'form': form_schema(form), 'action': request.path, 'backUrl': reverse('staff:albums'), 'album': None}
+    if album:
+        props.update({
+            'album': {
+                'title': album.title, 'published': album.is_published, 'coverId': album.cover_id,
+                'url': album.get_absolute_url(), 'uploadUrl': reverse('gallery:upload', args=[album.slug]),
+                'deleteUrl': reverse('staff:album_delete', args=[album.pk]) if can(request.user, 'delete', Album) else '',
+                'saved': album.updated_at,
+            },
+            'photos': [photo_props(photo) for photo in album.photos.select_related('album')], 'limits': limits(),
+        })
+    return _page(request, 'Desk/AlbumForm', props, album.title if album else 'Create an album')
+
+
+@staff_required
+def album_new(request):
+    require(request.user, 'add', Album)
+    require(request.user, 'change', Album)          # the next page, where the photos go
+    form = AlbumForm(request.POST or None)
+    if request.method == 'POST' and form.is_valid():
+        form.instance.created_by = request.user
+        album = form.save()
+        record(request, album, ADDITION)
+        messages.success(request, 'Album created. Now add the photos.')
+        return redirect('staff:album_edit', pk=album.pk)
+    return _album_page(request, form)
+
+
+@staff_required
+def album_edit(request, pk):
+    """An album's details and its photos, saved together. Uploads arrive at gallery:upload as they are chosen."""
+    require(request.user, 'change', Album)
+    album = get_object_or_404(Album, pk=pk)
+    if request.method != 'POST':
+        return _album_page(request, AlbumForm(instance=album), album)
+    show = request.POST.get('publish')
+    form = AlbumForm(request.POST, instance=album)
+    if form.is_valid() and show == '1' and not album.photos.exclude(
+            pk__in=[v for v in request.POST.getlist('delete') if v.isdecimal()]).exists():
+        form.add_error(None, NO_PHOTOS)
+    if not form.is_valid():
+        return _album_page(request, form, Album.objects.get(pk=pk))
+    newly = show == '1' and not album.is_published
+    if show in ('0', '1'):
+        album.is_published = show == '1'
+    form.save()
+    arrange_from_post(album, request.POST)
+    record(request, album, CHANGE)
+    messages.success(request, 'The album is on the site.' if newly else 'Changes saved.')
+    return redirect('staff:album_edit', pk=pk)
+
+
+@staff_required
+@require_POST
+def album_show(request, pk):
+    require(request.user, 'change', Album)
+    album = get_object_or_404(Album, pk=pk)
+    live = request.POST.get('live') == '1'
+    if live and not album.photos.exists():
+        messages.error(request, NO_PHOTOS)
+    else:
+        album.is_published = live
+        album.save(update_fields=['is_published', 'updated_at'])
+        record(request, album, CHANGE, ALBUMS['liveLabels'][0 if live else 1])
+    page = request.POST.get('page', '')
+    return redirect(reverse('staff:albums') + (f'?page={page}' if page.isdigit() and page != '1' else ''))
+
+
+@staff_required
+@require_POST
+def album_delete(request, pk):
+    require(request.user, 'delete', Album)
+    album = get_object_or_404(Album, pk=pk)
+    record(request, album, DELETION)
+    album.delete()
+    messages.success(request, 'Album deleted.')
+    return redirect('staff:albums')
 
 
 # --- the overview ----------------------------------------------------------------
