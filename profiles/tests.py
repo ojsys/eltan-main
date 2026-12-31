@@ -1021,3 +1021,84 @@ class GroupMessagingTests(NetworkTestCase):
         self.assertEqual(names, [])  # fewer than two letters
         names = {p['name'] for p in self.client.get(reverse('profiles:message_people'), {'q': 'Sa'}).json()['people']}
         self.assertNotIn('Halima Sani', names)
+
+
+class WhoReactedTests(NetworkTestCase):
+    """Reactions are open to whoever may read the post, as on other networks."""
+
+    def setUp(self):
+        super().setUp()
+        self.author = self.make_user('author@example.com', 'Ada', 'Eze')
+        self.viewer = self.make_user('viewer@example.com', 'Vic', 'Musa')
+        self.friend = self.make_user('friend@example.com', 'Fola', 'Ade')
+        self.other = self.make_user('other@example.com', 'Obi', 'Uche')
+        for user in (self.author, self.viewer, self.friend, self.other):
+            self.published(user)
+        Connection.objects.create(requester=self.friend, recipient=self.viewer, status=Connection.ACCEPTED)
+        self.post = services.post_update(self.author, 'Reading aloud works', image=image_upload())
+        services.react(self.friend, self.post, 'celebrate')
+        services.react(self.other, self.post, 'like')
+        self.url = reverse('profiles:reactions', args=[self.post.pk])
+        self.client.force_login(self.viewer)
+
+    def test_everyone_is_listed_with_connections_first(self):
+        services.react(self.viewer, self.post, 'like')
+        body = self.client.get(self.url).json()
+        self.assertEqual([(p['name'], p['kind'], p['connection'], p['isMe']) for p in body['people']], [
+            ('Vic Musa', 'like', '', True), ('Fola Ade', 'celebrate', 'connected', False), ('Obi Uche', 'like', '', False)])
+        self.assertEqual((body['total'], body['counts']), (3, {'like': 2, 'celebrate': 1}))
+        self.assertIsNone(body['people'][0]['connectUrl'])
+
+    def test_one_reaction_at_a_time(self):
+        body = self.client.get(self.url, {'kind': 'celebrate'}).json()
+        self.assertEqual([p['name'] for p in body['people']], ['Fola Ade'])
+        self.assertEqual((body['total'], body['unlisted']), (2, 0))
+
+    def test_a_member_who_unpublished_is_counted_but_not_named(self):
+        services.unpublish(Profile.objects.get(user=self.friend))
+        response = self.client.get(self.url)
+        self.assertNotContains(response, 'Fola')
+        self.assertEqual((response.json()['total'], response.json()['unlisted']), (2, 1))
+        self.assertEqual(self.client.get(reverse('profiles:thread', args=[self.post.pk])).json()['post']['reactions']['names'], [])
+
+    def test_only_those_who_may_read_the_post_see_them(self):
+        thread = reverse('profiles:thread', args=[self.post.pk])
+        self.assertEqual(self.client.get(thread).status_code, 200)
+        Profile.objects.filter(user=self.author).update(updates_visibility=PRIVATE)
+        self.assertEqual(self.client.get(self.url).status_code, 404)
+        self.assertEqual(self.client.get(thread).status_code, 404)
+        Profile.objects.filter(user=self.author).update(updates_visibility=PUBLIC)
+        self.client.logout()
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        post = self.client.get(thread).json()['post']
+        self.assertIsNone(post['reactionsUrl'])
+        self.assertEqual(post['reactions']['names'], [])
+
+    def test_the_card_names_connections_only(self):
+        post = self.client.get(reverse('profiles:home')).inertia['props']['posts'][0]
+        self.assertEqual(post['reactions']['names'], ['Fola Ade'])
+        body = self.client.post(post['reactUrl'], {'kind': 'support'}, HTTP_ACCEPT='application/json').json()
+        self.assertEqual((body['mine'], body['total'], body['names']), ('support', 3, ['Fola Ade']))
+
+    def test_connecting_from_the_list(self):
+        person = self.client.get(self.url, {'kind': 'like'}).json()['people'][0]
+        first = self.client.post(person['connectUrl'], HTTP_ACCEPT='application/json')
+        self.assertEqual(first.json(), {'connection': 'sent'})
+        self.client.force_login(self.other)
+        back = self.client.post(reverse('profiles:connect', args=[self.viewer.profile.username]), HTTP_ACCEPT='application/json')
+        self.assertEqual(back.json(), {'connection': 'connected'})
+
+    def test_the_thread_has_every_comment(self):
+        for n in range(4):
+            services.add_comment(self.friend, self.post, f'Comment {n}')
+        card = self.client.get(reverse('profiles:home')).inertia['props']['posts'][0]
+        self.assertEqual((len(card['comments']), card['commentTotal']), (2, 4))
+        self.assertEqual(len(self.client.get(card['threadUrl']).json()['post']['comments']), 4)
+
+    def test_long_lists_come_in_pages(self):
+        from unittest import mock
+        with mock.patch('profiles.views.REACTIONS_PER_PAGE', 1):
+            first = self.client.get(self.url).json()
+            second = self.client.get(self.url, {'page': first['nextPage']}).json()
+        self.assertEqual([p['name'] for p in first['people'] + second['people']], ['Fola Ade', 'Obi Uche'])
+        self.assertIsNone(second['nextPage'])

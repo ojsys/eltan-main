@@ -60,6 +60,15 @@ def comment(item, viewer):
     }
 
 
+def reaction_summary(update):
+    return {
+        'total': update.reaction_total,
+        'top': [kind for kind, _ in update.reaction_kinds],
+        'mine': update.my_reaction,
+        'names': update.reaction_names,
+    }
+
+
 def post(update, viewer, request):
     """A post decorated by services.decorate, for the feed and the post page."""
     mine = viewer.is_authenticated and update.author_id == viewer.pk
@@ -75,11 +84,9 @@ def post(update, viewer, request):
         'approved': update.is_approved,
         'url': update.get_absolute_url(),
         'shareUrl': request.build_absolute_uri(update.get_absolute_url()),
-        'reactions': {
-            'total': update.reaction_total,
-            'top': [kind for kind, _ in update.reaction_kinds],
-            'mine': update.my_reaction,
-        },
+        'reactions': reaction_summary(update),
+        'reactionsUrl': reverse('profiles:reactions', args=[update.pk]) if viewer.is_authenticated else None,
+        'threadUrl': reverse('profiles:thread', args=[update.pk]),
         'commentTotal': update.comment_total,
         'comments': [comment(item, viewer) for item in update.recent_comments],
         'isMine': mine,

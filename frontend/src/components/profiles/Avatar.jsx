@@ -1,6 +1,6 @@
 import { cx } from '../ui'
 
-const SIZES = { xs: 'size-8 text-[0.65rem]', sm: 'size-10 text-xs', md: 'size-12 text-sm', lg: 'size-16 text-lg', xl: 'size-24 text-2xl' }
+const SIZES = { xs: 'size-8 text-[0.65rem]', sm: 'size-10 text-xs', md: 'size-12 text-sm', lg: 'size-16 text-lg', xl: 'size-24 text-2xl', fill: 'size-full' }
 
 /* A member's photo, or their initials on a warm gradient. */
 export default function Avatar({ person, size = 'md', className, ring }) {

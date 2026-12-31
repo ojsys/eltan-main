@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Head, usePage } from '@inertiajs/react'
 import {
-  Award, BadgeCheck, Medal, MessageSquare, BookOpen, Briefcase, ChevronRight, CircleAlert, CirclePlus, Clock, EyeOff, Flag, Globe,
+  Award, BadgeCheck, Camera, Medal, MessageSquare, BookOpen, Briefcase, ChevronRight, CircleAlert, CirclePlus, Clock, EyeOff, Flag, Globe,
   GraduationCap, Lock, Mail, MapPin, Newspaper, PenLine, Phone, School, Search, Share2, ShieldCheck, Sparkles,
   UserMinus, UserPlus, UserRoundCheck, UsersRound,
 } from 'lucide-react'
@@ -11,6 +11,7 @@ import { postForm } from '../../lib/http'
 import { Button, ButtonLink, Card, Container, cx } from '../../components/ui'
 import Avatar from '../../components/profiles/Avatar'
 import { BadgeShelf, EventBadge } from '../../components/EventBadge'
+import Lightbox from '../../components/Lightbox'
 import PostCard from '../../components/profiles/PostCard'
 
 const CHIP_ICON = { public: Globe, members: UsersRound, private: Lock }
@@ -76,6 +77,13 @@ export default function Profile({
 }) {
   const [posts, setPosts] = useState(firstPosts)
   const [shared, setShared] = useState('')
+  const [viewing, setViewing] = useState(-1)
+  const editUrl = isOwner ? '/members/me/edit/#sec-photos' : null
+  const pictures = [
+    profile.photo && { id: 'photo', title: 'Profile photo', full: profile.photo, alt: `${profile.name}’s profile photo`, caption: profile.name, editUrl },
+    profile.cover && { id: 'cover', title: 'Cover photo', full: profile.cover, alt: `${profile.name}’s cover photo`, caption: profile.name, editUrl },
+  ].filter(Boolean)
+  const view = (id) => setViewing(pictures.findIndex((p) => p.id === id))
   const share = async () => {
     if (navigator.share) { try { await navigator.share({ title: `${profile.name} on ELTAN`, url: profile.shareUrl }) } catch { /* cancelled */ } return }
     try { await navigator.clipboard.writeText(profile.shareUrl); setShared('Link copied'); setTimeout(() => setShared(''), 2000) } catch { /* ignore */ }
@@ -112,11 +120,24 @@ export default function Profile({
 
           {/* ---- hero ---- */}
           <Card as="header" className="overflow-hidden">
-            <div className="h-40 bg-cover bg-center sm:h-52" role="img" aria-label="Cover image"
-              style={{ backgroundImage: profile.cover ? `url(${profile.cover})` : 'radial-gradient(120% 160% at 100% 0%, #E67918 0%, rgba(230,121,24,0) 60%), linear-gradient(120deg,#1A1A1A,#7A3D08)' }} />
+            <div className="relative h-40 bg-cover bg-center sm:h-52" style={{ backgroundImage: 'radial-gradient(120% 160% at 100% 0%, #E67918 0%, rgba(230,121,24,0) 60%), linear-gradient(120deg,#1A1A1A,#7A3D08)' }}>
+              {profile.cover && (
+                <button type="button" onClick={() => view('cover')} aria-label="View cover photo" className="group block size-full cursor-pointer focus-visible:ring-4 focus-visible:ring-brand-500 focus-visible:outline-none focus-visible:ring-inset">
+                  <img src={profile.cover} alt="" className="size-full object-cover transition group-hover:brightness-95" />
+                </button>
+              )}
+              {isOwner && <AppLink href={editUrl} className="absolute top-3 right-3 inline-flex items-center gap-2 rounded-full bg-white/95 px-3.5 py-2 text-sm font-semibold shadow-sm hover:bg-white"><Camera className="size-4" aria-hidden />{profile.cover ? 'Edit cover' : 'Add cover'}</AppLink>}
+            </div>
             <div className="px-5 pb-6 sm:px-8">
               <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-                <Avatar person={profile} size="xl" ring className="-mt-14 size-28 text-3xl sm:-mt-16 sm:size-36 sm:text-4xl" />
+                <div className="relative z-10 -mt-14 size-28 shrink-0 rounded-full sm:-mt-16 sm:size-36">
+                  {profile.photo ? (
+                    <button type="button" onClick={() => view('photo')} aria-label="View profile photo" className="block size-full cursor-pointer rounded-full transition hover:brightness-95 focus-visible:ring-4 focus-visible:ring-brand-500 focus-visible:outline-none">
+                      <Avatar person={profile} size="fill" ring />
+                    </button>
+                  ) : <Avatar person={profile} size="fill" ring className="text-3xl sm:text-4xl" />}
+                  {isOwner && <AppLink href={editUrl} aria-label={profile.photo ? 'Change profile photo' : 'Add a profile photo'} className="absolute right-0 bottom-0 grid size-9 place-items-center rounded-full bg-stone-100 ring-2 ring-white hover:bg-stone-200 sm:right-1.5 sm:bottom-1.5"><Camera className="size-4.5" aria-hidden /></AppLink>}
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {isOwner ? (
                     <>
@@ -295,6 +316,7 @@ export default function Profile({
           </div>
         </Container>
       </div>
+      {viewing >= 0 && <Lightbox personal photos={pictures} index={viewing} onChange={setViewing} onClose={() => setViewing(-1)} />}
     </>
   )
 }
