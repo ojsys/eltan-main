@@ -293,13 +293,22 @@ def delete_comment(user, comment):
     comment.delete()
 
 
+def reactions_shown(viewer):
+    """Reactions by members this viewer may be shown, their connections' first."""
+    connected = Connection.connected_user_ids(viewer)
+    return Reaction.objects.filter(
+        user__is_active=True, user__profile__is_published=True, user__profile__is_suspended=False,
+    ).select_related('user__profile').order_by(
+        Case(When(user=viewer, then=0), When(user_id__in=connected, then=1), default=2), '-created_at', '-pk')
+
+
 REACTION_ORDER = [kind for kind, _ in Reaction.KIND_CHOICES]
 
 
 def decorate(updates, viewer, comments_per_post=2):
     """Attach what a post card shows: reaction tally, the viewer's reaction, comments.
 
-    Three queries for a whole page of posts rather than three per post.
+    A few queries for a whole page of posts rather than a few per post.
     """
     updates = list(updates)
     ids = [u.pk for u in updates]
@@ -308,9 +317,13 @@ def decorate(updates, viewer, comments_per_post=2):
     tallies = {}
     for row in Reaction.objects.filter(update_id__in=ids).values('update_id', 'kind').annotate(n=Count('pk')):
         tallies.setdefault(row['update_id'], {})[row['kind']] = row['n']
-    mine = {}
+    mine, known = {}, {}
     if viewer.is_authenticated:
         mine = dict(Reaction.objects.filter(update_id__in=ids, user=viewer).values_list('update_id', 'kind'))
+        connected = Connection.connected_user_ids(viewer)
+        if connected and tallies:
+            for reaction in reactions_shown(viewer).filter(update_id__in=ids, user_id__in=connected):
+                known.setdefault(reaction.update_id, []).append(reaction.user.profile.full_name)
     comments = {}
     for comment in Comment.shown().filter(update_id__in=ids).select_related('author__profile'):
         comments.setdefault(comment.update_id, []).append(comment)
@@ -320,6 +333,7 @@ def decorate(updates, viewer, comments_per_post=2):
         update.reaction_kinds = [
             (kind, Reaction.ICONS[kind]) for kind in sorted(tally, key=lambda k: (-tally[k], REACTION_ORDER.index(k)))
         ][:3]
+        update.reaction_names = known.get(update.pk, [])[:2]      # connections who reacted
         update.my_reaction = mine.get(update.pk)
         update.my_reaction_label = dict(Reaction.KIND_CHOICES).get(update.my_reaction, 'Like')
         update.my_reaction_icon = Reaction.ICONS.get(update.my_reaction, 'thumb_up')

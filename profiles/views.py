@@ -2,7 +2,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import F, Q
+from django.db.models import Count, F, Q
 from django.http import Http404, JsonResponse
 from frontend.inertia import PropsEncoder
 from django.shortcuts import get_object_or_404, redirect, render
@@ -473,8 +473,13 @@ def connect(request, username):
     try:
         connection = services.request_connection(request.user, profile)
     except services.NetworkError as exc:
+        if _wants_json(request):
+            return JsonResponse({'error': str(exc)}, status=400)
         messages.error(request, str(exc))
     else:
+        if _wants_json(request):
+            accepted = connection and connection.status == Connection.ACCEPTED
+            return JsonResponse({'connection': 'connected' if accepted else 'sent'})
         if connection and connection.status == Connection.ACCEPTED:
             messages.success(request, f'You are connected with {profile.full_name}.')
         else:
@@ -597,6 +602,54 @@ def post(request, pk):
         description=update.text[:160])
 
 
+def thread(request, pk):
+    """The same post as data, with every comment, for the viewer that opens over the feed."""
+    update = get_object_or_404(Update.objects.select_related('author__profile'), pk=pk)
+    if not services.can_read(request.user, update):
+        raise Http404('No such post.')
+    decorated = services.decorate([update], request.user, comments_per_post=None)[0]
+    return JsonResponse({'post': P.post(decorated, request.user, request)}, encoder=PropsEncoder)
+
+
+REACTIONS_PER_PAGE = 30
+
+
+def reactions(request, pk):
+    """Who reacted to a post, and how: for anyone signed in who may read the post."""
+    if not request.user.is_authenticated:
+        return JsonResponse({'error': 'Sign in to see who reacted.'}, status=403)
+    update = get_object_or_404(Update, pk=pk)
+    if not services.can_read(request.user, update):
+        raise Http404('No such post.')
+    tally = dict(update.reactions.values_list('kind').annotate(n=Count('pk')))
+    shown = services.reactions_shown(request.user).filter(update=update)
+    kind = request.GET.get('kind')
+    if kind in dict(Reaction.KIND_CHOICES):
+        shown = shown.filter(kind=kind)
+    else:
+        kind = None
+    page = Paginator(shown, REACTIONS_PER_PAGE).get_page(request.GET.get('page'))
+    rows = list(page.object_list)
+    states = _connection_states(request.user, [row.user.profile for row in rows])
+    mine = Profile.objects.filter(user=request.user).first()
+    may_connect = bool(mine and mine.is_visible and has_member_access(request.user))
+    people = []
+    for row in rows:
+        state = states.get(row.user_id, '')
+        people.append({
+            **P.person(row.user.profile), 'kind': row.kind, 'isMe': row.user_id == request.user.pk,
+            'connection': state[0] if isinstance(state, tuple) else state,
+            'connectUrl': reverse('profiles:connect', args=[row.user.profile.username])
+            if may_connect and row.user_id != request.user.pk else None,
+        })
+    total = tally.get(kind, 0) if kind else sum(tally.values())
+    return JsonResponse({
+        'total': sum(tally.values()), 'counts': tally, 'people': people,
+        'unlisted': total - page.paginator.count,        # members whose profiles are not published now
+        'nextPage': page.next_page_number() if page.has_next() else None,
+    }, encoder=PropsEncoder)
+
+
 @members_only('community')
 @require_POST
 def react(request, pk):
@@ -611,11 +664,7 @@ def react(request, pk):
         return redirect(_safe_next(request, update.get_absolute_url()))
     if _wants_json(request):
         decorated = services.decorate([update], request.user, comments_per_post=0)[0]
-        return JsonResponse({
-            'mine': mine,
-            'total': decorated.reaction_total,
-            'top': [kind for kind, _ in decorated.reaction_kinds],
-        })
+        return JsonResponse({**P.reaction_summary(decorated), 'mine': mine})
     return redirect(_safe_next(request, update.get_absolute_url()))
 
 

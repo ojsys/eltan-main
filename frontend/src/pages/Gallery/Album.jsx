@@ -4,7 +4,7 @@ import { CalendarDays, Images, Pencil } from 'lucide-react'
 import { formatDate } from '../../lib/format'
 import { AppLink } from '../../lib/links'
 import { Alert, ButtonLink, Container, EmptyState, Eyebrow, cx } from '../../components/ui'
-import Lightbox from './Lightbox'
+import Lightbox from '../../components/Lightbox'
 
 const COLS = { 2: 'sm:columns-2', 3: 'sm:columns-2 lg:columns-3', 4: 'sm:columns-3 lg:columns-4', 5: 'sm:columns-3 lg:columns-5', 6: 'sm:columns-3 lg:columns-6' }
 const GRID = { 2: 'sm:grid-cols-2', 3: 'sm:grid-cols-3', 4: 'sm:grid-cols-3 lg:grid-cols-4', 5: 'sm:grid-cols-4 lg:grid-cols-5', 6: 'sm:grid-cols-4 lg:grid-cols-6' }
