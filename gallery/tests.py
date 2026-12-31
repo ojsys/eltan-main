@@ -1,22 +1,27 @@
 import io
+import json
 import os
 import shutil
 import tempfile
+import zipfile
 from datetime import date
 
+from django.conf import settings
 from django.contrib.auth.models import Group
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import CommandError, call_command
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from PIL import Image
 
 from account.models import CustomUser
+from core.models_cms import HeroSlide
 from events.models import EventSetup, EventType
-from membership.models import Events
+from membership.models import EltanConference, Events
 
 from . import services
-from .images import DISPLAY_BYTES, DISPLAY_SIZE, MAX_UPLOAD_MB, THUMBNAIL_BYTES, THUMBNAIL_SIZE
+from .images import DISPLAY_BYTES, DISPLAY_SIZE, MAX_UPLOAD_MB, SLIDE_BYTES, SLIDE_SIZE, THUMBNAIL_BYTES, THUMBNAIL_SIZE
 from .models import Album, Photo
 
 
@@ -276,3 +281,92 @@ class AdminTests(GalleryTestCase):
         self.client.force_login(self.manager)
         response = self.client.get(reverse('admin:gallery_album_add'))
         self.assertEqual(response.status_code, 200)
+
+
+class ShowcaseTests(GalleryTestCase):
+    """Albums on the home page and on their conference's page."""
+
+    def setUp(self):
+        super().setUp()
+        today = date(2026, 9, 1)
+        self.conference = EltanConference.objects.create(
+            title='15th National Conference', theme='Frontiers', description='x', venue='Abeokuta', start_date=today,
+            end_date=date(2026, 9, 4), registration_start=today, registration_end=today, member_fee=1,
+            member_early_bird_fee=1, non_member_fee=1, non_member_early_bird_fee=1)
+
+    def gallery_on(self, name, *args):
+        return self.client.get(reverse(name, args=args)).inertia['props']['gallery']
+
+    def test_the_newest_published_album_with_photos_is_on_the_home_page(self):
+        self.assertIsNone(self.gallery_on('home'))
+        services.add_photo(self.album, jpeg())
+        newer = Album.objects.create(title='Newer', date=date(2026, 9, 1))
+        first, second = services.add_photo(newer, jpeg('a.jpg')), services.add_photo(newer, jpeg('b.jpg'))
+        self.assertEqual(self.gallery_on('home')['title'], self.album.title)          # the newer one is hidden
+        newer.is_published, newer.cover = True, second
+        newer.save()
+        shown = self.gallery_on('home')
+        self.assertEqual([p['id'] for p in shown['photos']], [second.pk, first.pk])    # the cover leads
+        self.assertEqual(shown['photos'][0]['url'], second.get_absolute_url())
+        self.assertEqual([a['title'] for a in shown['others']], [self.album.title])
+        listed = self.client.get(reverse('gallery:index')).inertia['props']['albums']
+        self.assertEqual([a['title'] for a in listed], ['Newer', self.album.title])
+
+    def test_a_conference_page_shows_only_its_own_album(self):
+        services.add_photo(self.album, jpeg())
+        self.assertIsNone(self.gallery_on('conference_detail', self.conference.pk))
+        self.album.conference = self.conference
+        self.album.save()
+        self.assertEqual(self.gallery_on('conference_detail', self.conference.pk)['count'], 1)
+
+    def pack(self, **changes):
+        manifest = {
+            'album': {'title': 'Abeokuta', 'date': '2026-09-01', 'conference_start': '2026-09-01'},
+            'photos': [{'file': 'photos/a.jpg', 'caption': 'At the gate'}, {'file': 'photos/b.jpg'}],
+            'slides': [{'file': 'slides/c.jpg', 'title': 'In session'}], **changes}
+        path = os.path.join(settings.MEDIA_ROOT, 'pack.zip')
+        with zipfile.ZipFile(path, 'w') as archive:
+            archive.writestr('manifest.json', json.dumps(manifest))
+            for name in ('photos/a.jpg', 'photos/b.jpg', 'slides/c.jpg'):
+                archive.writestr(name, jpeg().read())
+            archive.writestr('photos/bad.jpg', b'not a picture')
+        return path
+
+    def stored(self):
+        return [name for _, _, names in os.walk(settings.MEDIA_ROOT) for name in names if name != 'pack.zip']
+
+    def test_a_pack_fills_the_album_and_the_slider_once(self):
+        HeroSlide.objects.create(title='Welcome', image='homepage_slides/old.jpg')
+        path = self.pack()
+        call_command('load_event_photos', path, stdout=io.StringIO())
+        album = Album.objects.get(title='Abeokuta')
+        self.assertEqual((album.conference, album.category.slug, album.is_published), (self.conference, 'conference', True))
+        self.assertEqual([p.caption for p in album.photos.all()], ['At the gate', ''])
+        self.assertEqual([s.title for s in HeroSlide.objects.order_by('order')], ['Welcome', 'In session'])
+        self.assertEqual(HeroSlide.objects.get(title='In session').cta_link, album.get_absolute_url())
+        with self.assertRaisesMessage(CommandError, 'already an album'):
+            call_command('load_event_photos', path)
+        self.assertEqual(HeroSlide.objects.count(), 2)
+
+    def test_a_pack_that_fails_part_way_leaves_nothing(self):
+        path = self.pack(photos=[{'file': 'photos/a.jpg'}, {'file': 'photos/bad.jpg'}])
+        with self.assertRaisesMessage(CommandError, 'bad.jpg'):
+            call_command('load_event_photos', path)
+        self.assertFalse(Album.objects.filter(title='Abeokuta').exists())
+        self.assertEqual(self.stored(), [])
+
+    def test_an_unknown_conference_stops_the_load(self):
+        with self.assertRaisesMessage(CommandError, '--conference'):
+            call_command('load_event_photos', self.pack(), conference=999)
+        self.assertFalse(Album.objects.filter(title='Abeokuta').exists())
+
+    def test_a_slide_is_stored_light_and_without_metadata(self):
+        slide = HeroSlide.objects.create(title='Big', image=jpeg())
+        with Image.open(slide.image.path) as kept:
+            self.assertEqual(max(kept.size), SLIDE_SIZE)
+            self.assertFalse(kept.getexif())
+        self.assertLessEqual(slide.image.size, SLIDE_BYTES)
+        name = slide.image.name
+        slide.title = 'Renamed'
+        slide.save()
+        self.assertEqual(slide.image.name, name)

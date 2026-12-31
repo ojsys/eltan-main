@@ -1,7 +1,7 @@
-from django.db.models import Max
+from django.db.models import Count, Max
 
 from .images import check_upload, lighten
-from .models import Photo
+from .models import Album, Photo
 
 
 def add_photo(album, upload, *, by=None, caption=''):
@@ -14,6 +14,33 @@ def add_photo(album, upload, *, by=None, caption=''):
     photo.thumbnail.save(name, thumb, save=False)
     photo.save()
     return photo
+
+
+def showcase(*, conference=None, photos=8, more=0):
+    """The newest album on the site, or a conference's, with its first photos, for other pages to show.
+
+    `more` adds that many of the next newest albums as covers. None when there is nothing to show.
+    """
+    from .views import _thumb, photo_props
+
+    albums = Album.objects.filter(is_published=True).annotate(photo_count=Count('photos')).filter(photo_count__gt=0)
+    if conference is not None:
+        albums = albums.filter(conference=conference)
+    albums = list(albums.select_related('cover').order_by('-date', '-pk')[:1 + more])
+    if not albums:
+        return None
+    album, *others = albums
+    shown = list(album.photos.select_related('album')[:photos])
+    if album.cover_id and album.cover.album_id == album.pk:         # the cover leads
+        album.cover.album = album
+        shown = ([album.cover] + [photo for photo in shown if photo.pk != album.cover_id])[:photos]
+    return {
+        'title': album.title, 'url': album.get_absolute_url(), 'date': album.date, 'count': album.photo_count,
+        'description': album.description,
+        'photos': [{**photo_props(photo), 'url': photo.get_absolute_url()} for photo in shown],
+        'others': [{'title': other.title, 'url': other.get_absolute_url(), 'date': other.date,
+                    'count': other.photo_count, 'cover': _thumb(other.cover_photo)} for other in others],
+    }
 
 
 def arrange_from_post(album, post):

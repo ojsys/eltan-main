@@ -26,10 +26,10 @@ class AlbumAdmin(admin.ModelAdmin):
     search_fields = ('title', 'event__event_title')
     prepopulated_fields = {'slug': ('title',)}
     autocomplete_fields = ()
-    raw_id_fields = ('event', 'cover')
+    raw_id_fields = ('event', 'conference', 'cover')
     readonly_fields = ('manage_link',)
     fieldsets = (
-        (None, {'fields': ('title', 'slug', 'event', 'category', 'date', 'description', 'is_published',
+        (None, {'fields': ('title', 'slug', 'event', 'conference', 'category', 'date', 'description', 'is_published',
                            'manage_link')}),
         ('Display', {'fields': ('layout', 'columns', 'show_captions', 'cover')}),
     )

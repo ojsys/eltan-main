@@ -18,7 +18,7 @@ from events.models import (
 )
 from frontend.forms import RichTextarea
 from gallery.models import Album
-from membership.models import Events
+from membership.models import EltanConference, Events
 
 HERE, EXTERNAL, NONE = 'here', 'external', 'none'
 
@@ -227,9 +227,10 @@ class EventForm(forms.ModelForm):
 class AlbumForm(forms.ModelForm):
     class Meta:
         model = Album
-        fields = ('title', 'date', 'event', 'category', 'description', 'layout', 'columns', 'show_captions')
+        fields = ('title', 'date', 'event', 'conference', 'category', 'description', 'layout', 'columns', 'show_captions')
         help_texts = {
-            'event': 'The event page then shows these photos.',
+            'event': 'An event from the Events page. Leave blank for the annual conference.',
+            'conference': 'The conference page then shows these photos.',
             'category': "Visitors can filter by it. Leave blank to use the event's.",
         }
         widgets = {
@@ -242,6 +243,10 @@ class AlbumForm(forms.ModelForm):
         self.fields['event'].queryset = Events.objects.order_by('-event_date', 'event_title')
         self.fields['event'].label_from_instance = lambda event: f'{event.event_title} ({event.event_date:%d %b %Y})'
         self.fields['event'].empty_label = 'Not from an event'
+        self.fields['conference'].queryset = EltanConference.objects.order_by('-start_date')
+        self.fields['conference'].label = 'Annual conference'
+        self.fields['conference'].label_from_instance = lambda c: f'{c.title} ({c.start_date:%Y})'
+        self.fields['conference'].empty_label = 'Not from a conference'
         self.fields['category'].empty_label = "The event's category"
         if not self.instance.pk:
             for name in ('layout', 'columns', 'show_captions'):

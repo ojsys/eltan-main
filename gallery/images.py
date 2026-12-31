@@ -14,6 +14,7 @@ from PIL import Image, ImageOps
 
 DISPLAY_SIZE, DISPLAY_BYTES = 1600, 400 * 1024        # the full-screen viewer
 THUMBNAIL_SIZE, THUMBNAIL_BYTES = 640, 60 * 1024      # the album grid
+SLIDE_SIZE, SLIDE_BYTES = 1280, 250 * 1024            # the home page slider
 
 EXTENSIONS = ('jpg', 'jpeg', 'png', 'webp')
 MAX_UPLOAD_MB = 15
@@ -63,8 +64,8 @@ def _encode(image, max_bytes, profile=None):
         image = image.resize([max(1, round(side * 0.85)) for side in image.size], Image.LANCZOS)
 
 
-def lighten(upload):
-    """(filename, display ContentFile, thumbnail ContentFile) for a picture that passed check_upload."""
+def _open_upright(upload, side):
+    """(picture, colour profile): upright, flat, and no longer than `side`."""
     try:
         with Image.open(upload) as image:
             profile = image.info.get('icc_profile') if image.mode == 'RGB' else None
@@ -72,14 +73,29 @@ def lighten(upload):
                 image = ImageOps.exif_transpose(image)
                 image = _flat(image)
             # Before turning it upright: a large JPEG is then decoded at a reduced size.
-            image.thumbnail((DISPLAY_SIZE, DISPLAY_SIZE), Image.LANCZOS)
-            image = _flat(ImageOps.exif_transpose(image))
+            image.thumbnail((side, side), Image.LANCZOS)
+            return _flat(ImageOps.exif_transpose(image)), profile
     except (OSError, ValueError, SyntaxError) as exc:
         raise ValidationError(f'{upload.name} is damaged or incomplete.') from exc
+
+
+def _jpeg_name(upload):
+    stem = upload.name.rsplit('/', 1)[-1].rsplit('.', 1)[0][:40] or 'photo'
+    return f'{stem}.jpg'
+
+
+def lighten(upload):
+    """(filename, display ContentFile, thumbnail ContentFile) for a picture that passed check_upload."""
+    image, profile = _open_upright(upload, DISPLAY_SIZE)
     display = _encode(image, DISPLAY_BYTES, profile)
     image.thumbnail((THUMBNAIL_SIZE, THUMBNAIL_SIZE), Image.LANCZOS)
-    stem = upload.name.rsplit('/', 1)[-1].rsplit('.', 1)[0][:40] or 'photo'
-    return f'{stem}.jpg', ContentFile(display), ContentFile(_encode(image, THUMBNAIL_BYTES, profile))
+    return _jpeg_name(upload), ContentFile(display), ContentFile(_encode(image, THUMBNAIL_BYTES, profile))
+
+
+def lighten_slide(upload):
+    """(filename, ContentFile) for a home page slide."""
+    image, profile = _open_upright(upload, SLIDE_SIZE)
+    return _jpeg_name(upload), ContentFile(_encode(image, SLIDE_BYTES, profile))
 
 
 def limits():

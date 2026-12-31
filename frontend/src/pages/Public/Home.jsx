@@ -7,6 +7,7 @@ import { AppLink } from '../../lib/links'
 import { formatRange } from '../../lib/format'
 import { iconFor } from '../../lib/icons'
 import { ButtonLink, Card, Container, EmptyState, Eyebrow, Html, SectionHeader, cx } from '../../components/ui'
+import { AlbumCovers, PhotoShowcase } from '../../components/PhotoShowcase'
 import { ConferenceFeature, EventCard, NewsCard } from '../../components/Cards'
 
 const DEFAULT_FEATURES = [
@@ -77,12 +78,15 @@ function HeroVisual({ slides, art, event }) {
     return () => clearInterval(timer)
   }, [images.length])
   const current = images[index] || images[0]
+  // Pictures are fetched one ahead, not all at once.
+  const [reached, setReached] = useState(1)
+  useEffect(() => setReached((n) => Math.max(n, index + 1)), [index])
 
   return (
     <div className="relative mx-auto w-full max-w-xl lg:max-w-none">
       <div aria-hidden className="absolute -inset-6 -z-10 rotate-3 rounded-[2.5rem] bg-gradient-to-br from-brand-200 via-brand-100 to-amber-50" />
       <div className="relative aspect-[4/3.4] overflow-hidden rounded-[2rem] bg-stone-200 shadow-[var(--shadow-lift)]">
-        {images.map((slide, i) => (
+        {images.map((slide, i) => i <= reached && (
           <img key={slide.image} src={slide.image} alt={i === index ? (slide.title || 'ELTAN members at an event') : ''}
             onError={() => slide.image !== art.hero && setFailed((list) => [...list, slide.image])}
             className={cx('absolute inset-0 size-full object-cover transition-opacity duration-1000', i === index ? 'opacity-100' : 'opacity-0')} />
@@ -145,7 +149,7 @@ function Faq({ items }) {
   )
 }
 
-export default function Home({ content, slides, stats, features, faqs, partners, testimonials, conference, events, news, art }) {
+export default function Home({ content, slides, stats, features, faqs, partners, testimonials, conference, events, news, gallery, art }) {
   const [statsRef, statsSeen] = useInView({ threshold: 0.3 })
   const featureList = [
     { icon: 'search', title: 'Verify a member', body: 'Check whether someone is a registered ELTAN member and see their membership status.', url: '/accounts/member_search/', cta: 'Search members' },
@@ -233,6 +237,19 @@ export default function Home({ content, slides, stats, features, faqs, partners,
           )}
         </Container>
       </section>
+
+      {/* ---- gallery ---- */}
+      {gallery && (
+        <section id="gallery" className="bg-night py-20 text-white sm:py-28">
+          <Container>
+            <SectionHeader align="left" eyebrow="Gallery" title={gallery.title}
+              action={<ButtonLink href={gallery.url} variant="white" className="shrink-0">See all {gallery.count} photos <ArrowRight className="size-4" aria-hidden /></ButtonLink>} />
+            <PhotoShowcase photos={gallery.photos} count={gallery.count} url={gallery.url} />
+            <AlbumCovers albums={gallery.others} />
+            <p className="mt-8"><AppLink href="/gallery/" className="inline-flex items-center gap-1.5 font-semibold text-brand-200 hover:text-white">More event photos <ArrowRight className="size-4" aria-hidden /></AppLink></p>
+          </Container>
+        </section>
+      )}
 
       {/* ---- what we offer ---- */}
       {content.show.features && (

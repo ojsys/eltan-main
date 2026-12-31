@@ -35,7 +35,7 @@ export default function Lightbox({ photos, index, onChange, onClose, personal = 
   }, [index, photos])
 
   const share = async () => {
-    const url = `${window.location.origin}${window.location.pathname}#photo-${photo.id}`
+    const url = `${window.location.origin}${photo.url || `${window.location.pathname}#photo-${photo.id}`}`
     try {
       if (navigator.share) await navigator.share({ url, title: photo.caption || document.title })
       else { await navigator.clipboard.writeText(url); setStatus('Link copied') }

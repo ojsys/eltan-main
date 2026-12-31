@@ -5,6 +5,7 @@ import {
 import { formatDate, formatRange } from '../../lib/format'
 import { AppLink } from '../../lib/links'
 import { Badge, ButtonLink, Card, Container, Eyebrow, Html, cx } from '../../components/ui'
+import { PhotoShowcase } from '../../components/PhotoShowcase'
 import { ConferenceBanner, ContactCard, naira } from './shared'
 
 const LONG = { weekday: 'long', day: 'numeric', month: 'long' }
@@ -129,9 +130,10 @@ function Packages({ packages }) {
   )
 }
 
-export default function Detail({ conference, fees, contact, registration, speakers, schedule, packages, partners, loc, accommodations, documents, urls }) {
+export default function Detail({ conference, fees, contact, registration, speakers, schedule, gallery, packages, partners, loc, accommodations, documents, urls }) {
   const nav = [
     ['overview', 'Overview'],
+    gallery && ['photos', 'Photos'],
     conference.subThemes && ['sub-themes', 'Sub-themes'],
     conference.cfp && ['call-for-papers', 'Call for papers'],
     ['speakers', 'Speakers'],
@@ -180,6 +182,13 @@ export default function Detail({ conference, fees, contact, registration, speake
             <ContactCard contact={contact} title="Conference contact" />
           </aside>
         </section>
+
+        {gallery && (
+          <Section id="photos" eyebrow="Gallery" title="Photos from the conference" className="border-t border-line">
+            <PhotoShowcase photos={gallery.photos} count={gallery.count} url={gallery.url} />
+            <ButtonLink href={gallery.url} variant="secondary" className="mt-6">See all {gallery.count} photos</ButtonLink>
+          </Section>
+        )}
 
         {conference.subThemes && (
           <Section id="sub-themes" eyebrow="Sub-themes" title="What the conference will cover" className="border-t border-line">

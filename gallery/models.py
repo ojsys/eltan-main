@@ -17,7 +17,7 @@ from django.utils import timezone
 from django.utils.text import slugify
 
 from events.models import EventType
-from membership.models import Events
+from membership.models import EltanConference, Events
 
 
 class Album(models.Model):
@@ -30,6 +30,10 @@ class Album(models.Model):
     event = models.ForeignKey(
         Events, on_delete=models.SET_NULL, null=True, blank=True, related_name='albums',
         help_text='The event these photos are from. Leave empty for an album not tied to an event.',
+    )
+    conference = models.ForeignKey(
+        EltanConference, on_delete=models.SET_NULL, null=True, blank=True, related_name='albums',
+        help_text='The annual conference these photos are from. Its page then shows them.',
     )
     category = models.ForeignKey(
         EventType, on_delete=models.SET_NULL, null=True, blank=True, related_name='albums',
@@ -58,7 +62,7 @@ class Album(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ['-date', '-pk']
+        ordering = ['-date', '-pk']      # say it again after counting photos: Django drops it from grouped queries
 
     def __str__(self):
         return self.title
@@ -75,6 +79,8 @@ class Album(models.Model):
             setup = getattr(self.event, 'setup', None)
             if setup is not None and setup.event_type_id:
                 self.category_id = setup.event_type_id
+        if self.conference_id and not self.category_id:
+            self.category = EventType.objects.filter(slug='conference').first()
         super().save(*args, **kwargs)
 
     def get_absolute_url(self):
