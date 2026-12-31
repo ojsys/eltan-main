@@ -16,6 +16,7 @@ from account.models import CustomUser
 from core.models import SiteSettings
 from core.models_cms import FAQ, Feature, HomePage, Partner
 from events.models import EventQuestion, EventRegistration, EventSetup, EventSpeaker, EventType
+from gallery.models import Album, Photo
 from membership.models import Events, ExcoMember, News, Sigs
 
 from .content import CONTENT, SINGLES
@@ -374,3 +375,95 @@ class ContentTests(DeskTestCase):
                     data.update(as_post(section['form']))
                 self.assertEqual(self.client.post(url, {**data, name: value}).status_code, 302, slug)
             self.assertEqual(getattr(model.objects.get(), name), value)
+
+
+class AlbumTests(DeskTestCase):
+    """Albums are made, filled, shown and removed without the admin."""
+
+    def make(self, **changes):
+        form = self.props(reverse('staff:album_new'))['form']
+        return self.client.post(reverse('staff:album_new'), as_post(form, **changes))
+
+    def add(self, album):
+        response = self.client.post(reverse('gallery:upload', args=[album.slug]), {'images': [picture()]},
+                                    HTTP_ACCEPT='application/json')
+        return response.json()['added'][0]
+
+    def save(self, album, **changes):
+        url = reverse('staff:album_edit', args=[album.pk])
+        return self.client.post(url, as_post(self.props(url)['form'], **changes))
+
+    def test_from_nothing_to_an_album_on_the_site(self):
+        self.client.force_login(self.staff('gallery.add_album', 'gallery.change_album'))
+        response = self.make(title='Lagos workshop', date='2026-11-20')
+        album = Album.objects.get()
+        self.assertRedirects(response, reverse('staff:album_edit', args=[album.pk]))
+        self.assertEqual((album.slug, album.is_published, album.created_by.email), ('lagos-workshop', False, 'staff@example.com'))
+        first, second = self.add(album), self.add(album)
+        self.assertIn('/thumbs/', first['thumb'])
+        self.save(album, publish='1', order=[second['id'], first['id']], cover=first['id'], title='Lagos workshop 2026',
+                  layout='grid', **{f"caption-{first['id']}": 'Group photo'})
+        album.refresh_from_db()
+        self.assertTrue(album.is_published)
+        self.assertEqual((album.title, album.layout, album.cover_id), ('Lagos workshop 2026', 'grid', first['id']))
+        self.assertEqual([p.pk for p in album.photos.all()], [second['id'], first['id']])
+        self.assertEqual(Photo.objects.get(pk=first['id']).caption, 'Group photo')
+        self.client.logout()
+        self.assertContains(self.client.get(album.get_absolute_url()), 'Group photo')
+        self.assertEqual(LogEntry.objects.filter(content_type__model='album').count(), 2)
+
+    def test_an_album_from_an_event_takes_its_category(self):
+        event = Events.objects.create(event_title='Phonics', event_date=self.day, event_location='Jos', event_desc='x')
+        EventSetup.objects.create(event=event, event_type=self.workshop)
+        self.make(title='Phonics', event=event.pk)
+        self.assertEqual(Album.objects.get().category, self.workshop)
+
+    def test_an_empty_album_is_not_put_on_the_site(self):
+        album = Album.objects.create(title='Empty')
+        response = self.save(album, publish='1', title='Renamed')
+        self.assertIn('Add at least one photo', response.inertia['props']['form']['error'])
+        self.client.post(reverse('staff:album_show', args=[album.pk]), {'live': '1'})
+        only = self.add(album)
+        self.save(album, publish='1', delete=only['id'])           # the last photo goes in the same save
+        album.refresh_from_db()
+        self.assertEqual((album.is_published, album.title), (False, 'Empty'))
+        self.assertEqual(album.photos.count(), 1)
+
+    def test_a_failed_save_changes_nothing(self):
+        album = Album.objects.create(title='Kept')
+        photo = self.add(album)
+        response = self.save(album, title='', delete=photo['id'])
+        self.assertEqual(response.inertia['props']['album']['title'], 'Kept')
+        self.assertTrue(album.photos.exists())
+
+    def test_the_list_shows_hides_and_searches(self):
+        album = Album.objects.create(title='Abuja 2026')
+        Album.objects.create(title='Kano 2025')
+        self.add(album)
+        rows = self.props(reverse('staff:albums') + '?q=abuja')['rows']
+        self.assertEqual([r['title'] for r in rows], ['Abuja 2026'])
+        self.assertIn('1 photo', rows[0]['subtitle'])
+        for live in ('1', '0'):
+            self.client.post(rows[0]['showUrl'], {'live': live})
+            album.refresh_from_db()
+            self.assertEqual(album.is_published, live == '1')
+
+    def test_deleting_an_album(self):
+        album = Album.objects.create(title='Mistake')
+        self.assertRedirects(self.client.post(reverse('staff:album_delete', args=[album.pk])), reverse('staff:albums'))
+        self.assertFalse(Album.objects.exists())
+
+    def test_each_step_needs_its_permission(self):
+        album = Album.objects.create(title='A')
+        self.client.force_login(self.staff())
+        for name, args in [('albums', []), ('album_new', []), ('album_edit', [album.pk])]:
+            self.assertEqual(self.client.get(reverse(f'staff:{name}', args=args)).status_code, 403, name)
+        self.client.force_login(self.staff('gallery.change_album', email='two@example.com'))
+        self.assertEqual(self.client.get(reverse('staff:album_new')).status_code, 403)
+        self.assertEqual(self.client.post(reverse('staff:album_delete', args=[album.pk])).status_code, 403)
+        self.assertEqual(self.props(reverse('staff:album_edit', args=[album.pk]))['album']['deleteUrl'], '')
+
+    def test_nothing_on_the_desk_sends_gallery_work_to_the_admin(self):
+        links = [i['url'] for g in self.props(reverse('staff:home'))['desk']['groups'] for i in g['items']]
+        self.assertIn('/staff/gallery/', links)
+        self.assertFalse([u for u in links if 'admin/gallery' in u])

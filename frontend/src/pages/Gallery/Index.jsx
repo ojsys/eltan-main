@@ -4,14 +4,14 @@ import { formatDate } from '../../lib/format'
 import { AppLink } from '../../lib/links'
 import { Badge, ButtonLink, Container, EmptyState, PageHero, cx } from '../../components/ui'
 
-export default function Index({ albums, types, years, filters, canManage, adminUrl }) {
+export default function Index({ albums, types, years, filters, newUrl }) {
   const go = (change) => router.get('/gallery/', Object.fromEntries(Object.entries({ ...filters, ...change }).filter(([, v]) => v)), { preserveState: true, preserveScroll: true })
   const chip = (on) => cx('rounded-full px-3.5 py-1.5 text-sm font-semibold', on ? 'bg-ink text-white' : 'text-stone-600 hover:bg-white')
   return (
     <>
       <Head title="Gallery" />
       <PageHero eyebrow="Gallery" title="Moments from ELTAN" intro="Photos from our conferences, workshops and events across the country.">
-        {canManage && <ButtonLink href={adminUrl} variant="secondary" className="mt-6"><Plus className="size-4" aria-hidden />New album</ButtonLink>}
+        {newUrl && <ButtonLink href={newUrl} variant="secondary" className="mt-6"><Plus className="size-4" aria-hidden />New album</ButtonLink>}
       </PageHero>
       <Container className="py-10">
         {(types.length > 0 || years.length > 1) && (
