@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import useDialog from '../../lib/useDialog'
 import { cx } from '../ui'
-import { CommentBox, PostActions, PostComments, PostCounts, PostHeader, PostText } from './PostCard'
+import { CommentBox, PostComments } from './Comments'
+import { PostActions, PostCounts, PostHeader, PostText } from './PostCard'
 
 /*
  * A post opened over the page: its photo with the conversation beside it (under
@@ -21,7 +22,7 @@ export default function PostViewer({ state, reactionKinds, onClose }) {
     return added
   }
   const outside = (e) => { if (e.target === e.currentTarget) onClose() }
-  const waiting = post.comments.length < post.commentTotal
+  const waiting = post.comments.length < post.threadTotal
 
   return createPortal(
     <div ref={box} role="dialog" aria-modal="true" aria-label={`Post by ${post.author?.name || 'a member'}`} onClick={outside}
@@ -43,7 +44,7 @@ export default function PostViewer({ state, reactionKinds, onClose }) {
           <PostActions state={state} reactionKinds={reactionKinds} onComment={() => reply.current?.focus()} />
           <section aria-label="Comments" className="space-y-3 px-4 pt-3 sm:px-5">
             {waiting && !error && <p role="status" className="text-sm text-stone-500">Loading earlier comments…</p>}
-            <PostComments state={state} comments={post.comments} />
+            <PostComments state={state} comments={post.comments} reactionKinds={reactionKinds} expand />
             {!post.commentTotal && <p className="py-4 text-center text-sm text-stone-500">No comments yet.</p>}
           </section>
         </div>

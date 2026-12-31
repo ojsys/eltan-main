@@ -616,13 +616,21 @@ REACTIONS_PER_PAGE = 30
 
 def reactions(request, pk):
     """Who reacted to a post, and how: for anyone signed in who may read the post."""
+    return _who_reacted(request, get_object_or_404(Update, pk=pk), services.can_read)
+
+
+def comment_reactions(request, pk):
+    comment = get_object_or_404(Comment.objects.select_related('update'), pk=pk)
+    return _who_reacted(request, comment, services.can_read_comment)
+
+
+def _who_reacted(request, target, may_read):
     if not request.user.is_authenticated:
         return JsonResponse({'error': 'Sign in to see who reacted.'}, status=403)
-    update = get_object_or_404(Update, pk=pk)
-    if not services.can_read(request.user, update):
-        raise Http404('No such post.')
-    tally = dict(update.reactions.values_list('kind').annotate(n=Count('pk')))
-    shown = services.reactions_shown(request.user).filter(update=update)
+    if not may_read(request.user, target):
+        raise Http404('Not available.')
+    tally = dict(target.reactions.values_list('kind').annotate(n=Count('pk')))
+    shown = services.reactions_shown(request.user, target)
     kind = request.GET.get('kind')
     if kind in dict(Reaction.KIND_CHOICES):
         shown = shown.filter(kind=kind)
@@ -673,16 +681,39 @@ def react(request, pk):
 def comment(request, pk):
     update = get_object_or_404(Update, pk=pk)
     try:
-        new = services.add_comment(request.user, update, request.POST.get('text'))
+        answering = None
+        if request.POST.get('answering'):
+            answering = Comment.objects.filter(pk=request.POST['answering'], update=update).first() \
+                if request.POST['answering'].isdecimal() else None
+            if answering is None:
+                raise services.NetworkError('The comment you are replying to is no longer available.')
+        new = services.add_comment(request.user, update, request.POST.get('text'), answering)
     except services.NetworkError as exc:
         if _wants_json(request):
             return JsonResponse({'error': str(exc)}, status=400)
         messages.error(request, str(exc))
         return redirect(_safe_next(request, update.get_absolute_url()))
     if _wants_json(request):
+        services.decorate_comments([new], request.user)
         return JsonResponse({'comment': P.comment(new, request.user),
                              'total': Comment.shown().filter(update=update).count()}, encoder=PropsEncoder)
     return redirect(_safe_next(request, update.get_absolute_url()) + f'#comment-{new.pk}')
+
+
+@members_only('community')
+@require_POST
+def react_comment(request, pk):
+    target = get_object_or_404(Comment.objects.select_related('update'), pk=pk)
+    try:
+        services.react_to_comment(request.user, target, request.POST.get('kind') or None)
+    except services.NetworkError as exc:
+        if _wants_json(request):
+            return JsonResponse({'error': str(exc)}, status=400)
+        messages.error(request, str(exc))
+    else:
+        if _wants_json(request):
+            return JsonResponse(P.comment_reactions(services.decorate_comments([target], request.user)[0]))
+    return redirect(_safe_next(request, target.update.get_absolute_url()))
 
 
 @login_required

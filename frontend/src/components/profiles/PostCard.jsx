@@ -1,14 +1,16 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { usePage } from '@inertiajs/react'
 import {
-  ExternalLink, Flag, Globe, Link2, Lock, LogIn, MessageCircle, MoreHorizontal, SendHorizontal, Share2, Trash2, UsersRound,
+  ExternalLink, Flag, Globe, Link2, Lock, LogIn, MessageCircle, MoreHorizontal, Share2, Trash2, UsersRound,
 } from 'lucide-react'
 import { AppLink } from '../../lib/links'
 import { ago } from '../../lib/format'
 import { getJSON, postJSON } from '../../lib/http'
 import { cx } from '../ui'
 import Avatar from './Avatar'
+import { CommentBox, Linkify, PostComments } from './Comments'
 import PostViewer from './PostViewer'
+import ReactButton from './ReactButton'
 import Reactors from './Reactors'
 import { REACTION_STYLE } from './reactionStyle'
 
@@ -16,14 +18,6 @@ const VISIBILITY = {
   public: [Globe, 'Anyone'],
   members: [UsersRound, 'ELTAN members'],
   private: [Lock, 'Only the author'],
-}
-
-/* Text with links made clickable, safely (no HTML from the post is trusted). */
-function Linkify({ text }) {
-  const parts = text.split(/(https?:\/\/[^\s]+)/g)
-  return parts.map((part, i) => (/^https?:\/\//.test(part)
-    ? <a key={i} href={part} target="_blank" rel="nofollow ugc noopener noreferrer" className="font-medium text-brand-700 underline decoration-brand-300 underline-offset-2 break-all">{part}</a>
-    : <span key={i}>{part}</span>))
 }
 
 function Menu({ post, onDelete, onCopy }) {
@@ -50,27 +44,9 @@ function Menu({ post, onDelete, onCopy }) {
   )
 }
 
-function Comment({ comment, onDelete, anchor }) {
-  return (
-    <div id={anchor ? `comment-${comment.id}` : undefined} className="group flex gap-2.5">
-      <a href={comment.author?.url}><Avatar person={comment.author} size="xs" /></a>
-      <div className="min-w-0 flex-1">
-        <div className="rounded-2xl rounded-tl-md bg-stone-100 px-3.5 py-2.5">
-          <div className="flex flex-wrap items-baseline gap-x-2">
-            <a href={comment.author?.url} className="text-sm font-bold hover:underline">{comment.author?.name}</a>
-            {comment.isPostAuthor && <span className="rounded bg-stone-200 px-1.5 text-[0.65rem] font-bold text-stone-600 uppercase">Author</span>}
-            <span className="ml-auto text-xs text-stone-500">{ago(comment.createdAt)}</span>
-          </div>
-          {comment.author?.headline && <p className="truncate text-xs text-stone-500">{comment.author.headline}</p>}
-          <p className="mt-1 text-sm whitespace-pre-line break-words"><Linkify text={comment.text} /></p>
-        </div>
-        <div className="mt-1 flex gap-3 pl-3 text-xs font-semibold text-stone-500">
-          {comment.canDelete && <button type="button" onClick={() => onDelete(comment)} className="hover:text-red-700">Delete</button>}
-          {comment.reportUrl && <a href={`${comment.reportUrl}?next=${encodeURIComponent(window.location.pathname)}`} className="hover:text-ink">Report</a>}
-        </div>
-      </div>
-    </div>
-  )
+/* The comments with one of them, at either level, changed. */
+function changeComment(comments, id, change) {
+  return comments.map((c) => (c.id === id ? change(c) : { ...c, replies: c.replies.map((x) => (x.id === id ? change(x) : x)) }))
 }
 
 /* One post's live state. The card and the viewer opened from it share it, so both always agree. */
@@ -86,17 +62,25 @@ function usePost(initial, onRemoved) {
   return {
     post,
     error,
+    reactToComment: (comment, kind) => attempt(async () => {
+      const reactions = await postJSON(comment.reactUrl, { kind })
+      setPost((p) => ({ ...p, comments: changeComment(p.comments, comment.id, (c) => ({ ...c, reactions })) }))
+    }),
     react: (kind) => attempt(async () => {
       const reactions = await postJSON(post.reactUrl, { kind })
       setPost((p) => ({ ...p, reactions }))
     }),
-    addComment: (text) => attempt(async () => {
-      const result = await postJSON(post.commentUrl, { text })
-      setPost((p) => ({ ...p, commentTotal: result.total, comments: [...p.comments, result.comment] }))
+    addComment: (text, answering) => attempt(async () => {
+      const { total, comment } = await postJSON(post.commentUrl, { text, answering: answering?.id })
+      setPost((p) => (comment.parentId
+        ? { ...p, commentTotal: total, comments: changeComment(p.comments, comment.parentId, (c) => ({ ...c, replies: [...c.replies, comment] })) }
+        : { ...p, commentTotal: total, threadTotal: p.threadTotal + 1, comments: [...p.comments, comment] }))
     }),
-    removeComment: (comment) => window.confirm('Delete this comment?') && attempt(async () => {
+    removeComment: (comment) => window.confirm(comment.replies.length ? 'Delete this comment and the replies to it?' : `Delete this ${comment.parentId ? 'reply' : 'comment'}?`) && attempt(async () => {
       const result = await postJSON(comment.deleteUrl)
-      setPost((p) => ({ ...p, commentTotal: result.total, comments: p.comments.filter((c) => c.id !== comment.id) }))
+      setPost((p) => (comment.parentId
+        ? { ...p, commentTotal: result.total, comments: changeComment(p.comments, comment.parentId, (c) => ({ ...c, replies: c.replies.filter((x) => x.id !== comment.id) })) }
+        : { ...p, commentTotal: result.total, threadTotal: p.threadTotal - 1, comments: p.comments.filter((c) => c.id !== comment.id) }))
     }),
     removePost: () => window.confirm('Delete this post? This cannot be undone.') && attempt(async () => {
       await postJSON(post.deleteUrl)
@@ -194,29 +178,12 @@ export function PostCounts({ state, reactionKinds, onOpen }) {
   )
 }
 
-/* React, comment, share. Hover or press and hold Like for the other reactions. */
+/* React, comment, share. */
 export function PostActions({ state, reactionKinds, onComment }) {
   const { auth } = usePage().props
   const { post, react } = state
-  const [picker, setPicker] = useState(false)
   const [note, setNote] = useState('')
-  const holder = useRef(null)
-  const timer = useRef(null)
-  const held = useRef(false)
-  const mine = post.reactions.mine
-  const style = REACTION_STYLE[mine] || REACTION_STYLE.like
-  const myLabel = reactionKinds.find((r) => r.kind === mine)?.label || 'Like'
 
-  const stopTimer = () => { clearTimeout(timer.current); timer.current = null }
-  useEffect(() => stopTimer, [])
-  useEffect(() => {
-    if (!picker) return undefined
-    const away = (e) => { if (!holder.current?.contains(e.target)) setPicker(false) }
-    document.addEventListener('pointerdown', away)
-    return () => document.removeEventListener('pointerdown', away)
-  }, [picker])
-
-  const choose = (kind) => { setPicker(false); react(kind) }
   const share = async () => {
     if (navigator.share) {
       try { await navigator.share({ title: `${post.author?.name} on ELTAN eProfiles`, url: post.shareUrl }) } catch { /* cancelled */ }
@@ -226,29 +193,7 @@ export function PostActions({ state, reactionKinds, onComment }) {
   return (
     auth.user?.isMember ? (
       <div className="mx-2 mt-2 grid grid-cols-3 border-t border-line pt-1 sm:mx-3">
-        <div className="relative" ref={holder} onPointerLeave={(e) => { if (e.pointerType === 'mouse') setPicker(false) }}>
-          {picker && (
-            <div role="group" aria-label="Choose a reaction" className="absolute bottom-full left-0 z-10 mb-1 flex animate-toast gap-1 rounded-full bg-white p-1.5 shadow-[var(--shadow-lift)]">
-              {reactionKinds.map(({ kind, label }) => {
-                const { Icon, bg } = REACTION_STYLE[kind]
-                return (
-                  <button key={kind} type="button" title={label} aria-label={label} onClick={() => choose(kind)}
-                    className={cx('grid size-10 place-items-center rounded-full text-white transition hover:-translate-y-1 hover:scale-110', bg)}>
-                    <Icon className="size-5" />
-                  </button>
-                )
-              })}
-            </div>
-          )}
-          <button type="button" aria-pressed={!!mine} onPointerEnter={(e) => { if (e.pointerType === 'mouse') setPicker(true) }}
-            onFocus={(e) => { if (e.target.matches(':focus-visible')) setPicker(true) }}
-            onPointerDown={(e) => { held.current = false; if (e.pointerType !== 'mouse') timer.current = setTimeout(() => { held.current = true; setPicker(true) }, 350) }}
-            onPointerUp={stopTimer} onPointerCancel={stopTimer} onContextMenu={(e) => { if (held.current || timer.current) e.preventDefault() }}
-            onClick={() => { if (held.current) held.current = false; else choose(mine || 'like') }}
-            className={cx('flex w-full touch-manipulation items-center justify-center gap-2 rounded-xl select-none [-webkit-touch-callout:none] py-2.5 text-sm font-semibold transition hover:bg-stone-50', mine ? style.color : 'text-stone-600')}>
-            <style.Icon className="size-4.5" fill={mine ? 'currentColor' : 'none'} fillOpacity={0.15} />{myLabel}
-          </button>
-        </div>
+        <ReactButton reactions={post.reactions} reactionKinds={reactionKinds} onReact={react} />
         <button type="button" onClick={() => onComment()} className="flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-stone-600 hover:bg-stone-50">
           <MessageCircle className="size-4.5" />Comment
         </button>
@@ -265,43 +210,6 @@ export function PostActions({ state, reactionKinds, onComment }) {
         <LogIn className="size-4" />Sign in to react and comment
       </a>
     )
-  )
-}
-
-export function PostComments({ state, comments, anchor }) {
-  const { removeComment } = state
-  return <>{comments.map((c) => <Comment key={c.id} comment={c} onDelete={removeComment} anchor={anchor} />)}</>
-}
-
-export function CommentBox({ state, inputRef }) {
-  const { auth } = usePage().props
-  const { addComment } = state
-  const [draft, setDraft] = useState('')
-  const [busy, setBusy] = useState(false)
-  const id = useId()
-  if (!auth.user?.isMember) return null
-  const send = async (event) => {
-    event.preventDefault()
-    if (!draft.trim()) return
-    setBusy(true)
-    if (await addComment(draft)) setDraft('')
-    setBusy(false)
-  }
-  return (
-    <form onSubmit={send} className="flex items-start gap-2.5 pt-1">
-      <Avatar person={{ initials: auth.user.initials, photo: auth.user.photo }} size="xs" />
-      <div className="flex flex-1 items-end rounded-2xl bg-white ring-1 ring-stone-300 focus-within:ring-2 focus-within:ring-brand-500">
-        <label htmlFor={id} className="sr-only">Add a comment</label>
-        <textarea id={id} ref={inputRef} rows={1} maxLength={1000} placeholder="Add a comment…" value={draft}
-          onChange={(e) => { setDraft(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${e.target.scrollHeight}px` }}
-          onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e) }}
-          className="max-h-40 min-h-10 flex-1 resize-none bg-transparent px-3.5 py-2.5 text-sm focus:outline-none" />
-        <button type="submit" disabled={busy || !draft.trim()} aria-label="Post comment"
-          className="m-1 grid size-8 place-items-center rounded-full bg-brand-500 text-white transition disabled:bg-stone-200 disabled:text-stone-400">
-          <SendHorizontal className="size-4" />
-        </button>
-      </div>
-    </form>
   )
 }
 
@@ -329,10 +237,10 @@ export default function PostCard({ post: initial, reactionKinds, fullThread = fa
       <PostCounts state={state} reactionKinds={reactionKinds} onOpen={fullThread ? undefined : open} />
       <PostActions state={state} reactionKinds={reactionKinds} onComment={() => reply.current?.focus()} />
       <section id={fullThread ? 'comments' : undefined} aria-label="Comments" className="space-y-3 px-4 pt-2 pb-4 sm:px-5">
-        {!fullThread && post.commentTotal > comments.length && (
+        {!fullThread && post.threadTotal > comments.length && (
           <button type="button" onClick={open} className="block text-sm font-semibold text-stone-500 hover:text-brand-700 hover:underline">View all {post.commentTotal} comments</button>
         )}
-        <PostComments state={state} comments={comments} anchor={fullThread} />
+        <PostComments state={state} comments={comments} reactionKinds={reactionKinds} expand={fullThread} anchor={fullThread} />
         <CommentBox state={inCard} inputRef={reply} />
         {error && !viewing && <p role="alert" className="text-sm text-red-700">{error}</p>}
       </section>

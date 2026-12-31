@@ -25,6 +25,7 @@ from .models import (
     MEMBERS,
     PUBLIC,
     Comment,
+    CommentReaction,
     Profile,
     Reaction,
     Report,
@@ -238,51 +239,93 @@ def can_read(viewer, update):
 
 # --- reactions and comments (PR-9) ------------------------------------------------
 
-def react(user, update, kind):
-    """Set, change or (with kind=None, or the same kind again) remove a reaction.
+def _set_reaction(target, user, kind):
+    """Set, change or (with kind=None, or the same kind again) remove a reaction to a post or comment.
 
-    Returns the member's reaction kind afterwards, or None.
+    Returns (the member's reaction afterwards or None, whether it is their first).
     """
-    _active_profile(user, 'react')
-    if not can_read(user, update):
-        raise NetworkError('This post is not available.')
-    existing = Reaction.objects.filter(update=update, user=user).first()
+    existing = target.reactions.filter(user=user).first()
     if existing and (kind is None or kind == existing.kind):
         existing.delete()
-        return None
+        return None, False
     if kind not in dict(Reaction.KIND_CHOICES):
         raise NetworkError('Unknown reaction.')
     if existing:
         existing.kind = kind
         existing.save(update_fields=['kind'])
-        return kind
+        return kind, False
     try:
         with transaction.atomic():
-            Reaction.objects.create(update=update, user=user, kind=kind)
+            target.reactions.create(user=user, kind=kind)
     except IntegrityError:          # a double click
-        Reaction.objects.filter(update=update, user=user).update(kind=kind)
-        return kind
-    if update.author_id != user.pk:
+        target.reactions.filter(user=user).update(kind=kind)
+        return kind, False
+    return kind, True
+
+
+def react(user, update, kind):
+    """React to a post. Returns the member's reaction afterwards, or None."""
+    _active_profile(user, 'react')
+    if not can_read(user, update):
+        raise NetworkError('This post is not available.')
+    kind, is_new = _set_reaction(update, user, kind)
+    if is_new and update.author_id != user.pk:
         notify(update.author, Notification.REACTION, user,
                f'{_name(user)} reacted to your post', update.get_absolute_url())
     return kind
 
 
-def add_comment(user, update, text):
+def can_read_comment(viewer, comment):
+    return can_read(viewer, comment.update) and Comment.shown().filter(pk=comment.pk).exists()
+
+
+def _comment_url(comment):
+    return comment.update.get_absolute_url() + f'#comment-{comment.pk}'
+
+
+def react_to_comment(user, comment, kind):
+    _active_profile(user, 'react')
+    if not can_read_comment(user, comment):
+        raise NetworkError('This comment is not available.')
+    kind, is_new = _set_reaction(comment, user, kind)
+    if is_new and comment.author_id != user.pk:
+        what = 'reply' if comment.parent_id else 'comment'
+        notify(comment.author, Notification.COMMENT_REACTION, user,
+               f'{_name(user)} reacted to your {what}', _comment_url(comment))
+    return kind
+
+
+def add_comment(user, update, text, answering=None):
+    """Comment on a post, or reply to the comment or reply `answering`."""
     _active_profile(user, 'comment')
     if not can_read(user, update):
         raise NetworkError('This post is not available.')
+    if answering and (answering.update_id != update.pk or not can_read_comment(user, answering)):
+        raise NetworkError('The comment you are replying to is no longer available.')
     text = (text or '').strip()
     if not text:
-        raise NetworkError('Write a comment first.')
+        raise NetworkError('Write a reply first.' if answering else 'Write a comment first.')
     if len(text) > 1000:
         raise NetworkError('Comments can be up to 1,000 characters.')
     limits = NetworkSettings.load()
     _within_daily_limit(Comment.objects.filter(author=user), limits.daily_comments, 'comments')
-    comment = Comment.objects.create(update=update, author=user, text=text)
-    if update.author_id != user.pk:
+    comment = Comment.objects.create(
+        update=update, author=user, text=text,
+        parent_id=(answering.parent_id or answering.pk) if answering else None,
+        reply_to=answering.author if answering and answering.parent_id else None,
+    )
+    # One notification each, however many of these someone is.
+    told = {user.pk}
+    if answering:
+        for person, whose in ((answering.author, 'your reply' if answering.parent_id else 'your comment'),
+                              (comment.parent.author, 'your comment')):
+            if person.pk not in told:
+                told.add(person.pk)
+                notify(person, Notification.REPLY, user, f'{_name(user)} replied to {whose}', _comment_url(comment))
+    if update.author_id not in told:
         notify(update.author, Notification.COMMENT, user,
-               f'{_name(user)} commented on your post', update.get_absolute_url() + f'#comment-{comment.pk}')
+               f'{_name(user)} replied to a comment on your post' if answering else f'{_name(user)} commented on your post',
+               _comment_url(comment))
     return comment
 
 
@@ -293,13 +336,45 @@ def delete_comment(user, comment):
     comment.delete()
 
 
-def reactions_shown(viewer):
-    """Reactions by members this viewer may be shown, their connections' first."""
+def reactions_shown(viewer, target=None):
+    """Reactions by members this viewer may be shown, their connections' first.
+
+    To one post or comment, or with no target to every post.
+    """
     connected = Connection.connected_user_ids(viewer)
-    return Reaction.objects.filter(
+    reactions = target.reactions.all() if target else Reaction.objects.all()
+    return reactions.filter(
         user__is_active=True, user__profile__is_published=True, user__profile__is_suspended=False,
     ).select_related('user__profile').order_by(
         Case(When(user=viewer, then=0), When(user_id__in=connected, then=1), default=2), '-created_at', '-pk')
+
+
+def _tally(reactions, field):
+    """{target id: {kind: how many}}"""
+    tallies = {}
+    for row in reactions.values(field, 'kind').annotate(n=Count('pk')).order_by():
+        tallies.setdefault(row[field], {})[row['kind']] = row['n']
+    return tallies
+
+
+def _top_kinds(tally):
+    return sorted(tally, key=lambda k: (-tally[k], REACTION_ORDER.index(k)))[:3]
+
+
+def decorate_comments(comments, viewer):
+    """Attach the reaction tally and the viewer's own reaction to comments and replies."""
+    ids = [comment.pk for comment in comments]
+    reactions = CommentReaction.objects.filter(comment_id__in=ids)
+    tallies = _tally(reactions, 'comment_id') if ids else {}
+    mine = dict(reactions.filter(user=viewer).values_list('comment_id', 'kind')) if ids and viewer.is_authenticated else {}
+    for comment in comments:
+        tally = tallies.get(comment.pk, {})
+        comment.reaction_total = sum(tally.values())
+        comment.reaction_top = _top_kinds(tally)
+        comment.my_reaction = mine.get(comment.pk)
+        if not hasattr(comment, 'thread'):
+            comment.thread = []
+    return comments
 
 
 REACTION_ORDER = [kind for kind, _ in Reaction.KIND_CHOICES]
@@ -314,9 +389,7 @@ def decorate(updates, viewer, comments_per_post=2):
     ids = [u.pk for u in updates]
     if not ids:
         return updates
-    tallies = {}
-    for row in Reaction.objects.filter(update_id__in=ids).values('update_id', 'kind').annotate(n=Count('pk')):
-        tallies.setdefault(row['update_id'], {})[row['kind']] = row['n']
+    tallies = _tally(Reaction.objects.filter(update_id__in=ids), 'update_id')
     mine, known = {}, {}
     if viewer.is_authenticated:
         mine = dict(Reaction.objects.filter(update_id__in=ids, user=viewer).values_list('update_id', 'kind'))
@@ -324,23 +397,34 @@ def decorate(updates, viewer, comments_per_post=2):
         if connected and tallies:
             for reaction in reactions_shown(viewer).filter(update_id__in=ids, user_id__in=connected):
                 known.setdefault(reaction.update_id, []).append(reaction.user.profile.full_name)
-    comments = {}
-    for comment in Comment.shown().filter(update_id__in=ids).select_related('author__profile'):
-        comments.setdefault(comment.update_id, []).append(comment)
+    posts = {update.pk: update for update in updates}
+    threads, totals = {}, {}
+    found = Comment.shown().filter(update_id__in=ids).select_related('author__profile', 'reply_to__profile')
+    first = {}
+    for comment in found.order_by('created_at', 'pk'):
+        comment.update, comment.thread = posts[comment.update_id], []
+        totals[comment.update_id] = totals.get(comment.update_id, 0) + 1
+        if comment.parent_id is None:
+            first[comment.pk] = comment
+            threads.setdefault(comment.update_id, []).append(comment)
+        elif comment.parent_id in first:
+            first[comment.parent_id].thread.append(comment)
     for update in updates:
         tally = tallies.get(update.pk, {})
         update.reaction_total = sum(tally.values())
         update.reaction_kinds = [
-            (kind, Reaction.ICONS[kind]) for kind in sorted(tally, key=lambda k: (-tally[k], REACTION_ORDER.index(k)))
-        ][:3]
+            (kind, Reaction.ICONS[kind]) for kind in _top_kinds(tally)
+        ]
         update.reaction_names = known.get(update.pk, [])[:2]      # connections who reacted
         update.my_reaction = mine.get(update.pk)
         update.my_reaction_label = dict(Reaction.KIND_CHOICES).get(update.my_reaction, 'Like')
         update.my_reaction_icon = Reaction.ICONS.get(update.my_reaction, 'thumb_up')
-        thread = comments.get(update.pk, [])
-        update.comment_total = len(thread)
-        update.recent_comments = thread if comments_per_post is None else thread[-comments_per_post:]
+        started = threads.get(update.pk, [])
+        update.comment_total = totals.get(update.pk, 0)         # with replies
+        update.thread_total = len(started)
+        update.recent_comments = started if comments_per_post is None else started[max(0, len(started) - comments_per_post):]
         update.visibility = update.author.profile.updates_visibility
+    decorate_comments([c for u in updates for start in u.recent_comments for c in (start, *start.thread)], viewer)
     return updates
 
 

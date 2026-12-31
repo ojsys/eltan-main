@@ -1102,3 +1102,116 @@ class WhoReactedTests(NetworkTestCase):
             second = self.client.get(self.url, {'page': first['nextPage']}).json()
         self.assertEqual([p['name'] for p in first['people'] + second['people']], ['Fola Ade', 'Obi Uche'])
         self.assertIsNone(second['nextPage'])
+
+
+class CommentThreadTests(NetworkTestCase):
+    """Replies under comments, and reactions to both."""
+
+    def setUp(self):
+        super().setUp()
+        self.author = self.make_user('author@example.com', 'Ada', 'Eze')
+        self.vic = self.make_user('vic@example.com', 'Vic', 'Musa')
+        self.fola = self.make_user('fola@example.com', 'Fola', 'Ade')
+        for user in (self.author, self.vic, self.fola):
+            self.published(user)
+        self.post = services.post_update(self.author, 'Reading aloud works')
+        self.first = services.add_comment(self.vic, self.post, 'It does')
+        self.reply = services.add_comment(self.fola, self.post, 'Since when?', self.first)
+        Notification.objects.all().delete()
+
+    def thread(self, user=None):
+        if user:
+            self.client.force_login(user)
+        return self.client.get(reverse('profiles:thread', args=[self.post.pk])).json()['post']
+
+    def say(self, **data):
+        return self.client.post(reverse('profiles:comment', args=[self.post.pk]), data, HTTP_ACCEPT='application/json')
+
+    def told(self):
+        return {(n.user.first_name, n.kind, n.message) for n in Notification.objects.all()}
+
+    def test_replies_come_under_their_comment(self):
+        post = self.thread(self.vic)
+        self.assertEqual((post['commentTotal'], post['threadTotal'], len(post['comments'])), (2, 1, 1))
+        reply = post['comments'][0]['replies'][0]
+        self.assertEqual((reply['text'], reply['parentId'], reply['replyTo']), ('Since when?', self.first.pk, None))
+
+    def test_a_reply_to_a_reply_joins_the_thread_and_names_its_person(self):
+        self.client.force_login(self.vic)
+        body = self.say(text='Always', answering=self.reply.pk).json()
+        self.assertEqual(body['total'], 3)
+        self.assertEqual((body['comment']['parentId'], body['comment']['replyTo']['name']), (self.first.pk, 'Fola Ade'))
+        self.assertEqual([r['text'] for r in self.thread()['comments'][0]['replies']], ['Since when?', 'Always'])
+
+    def test_each_person_is_told_once(self):
+        services.add_comment(self.vic, self.post, 'Always', self.reply)
+        self.assertEqual(self.told(), {('Fola', 'reply', 'Vic Musa replied to your reply'),
+                                       ('Ada', 'comment', 'Vic Musa replied to a comment on your post')})
+        Notification.objects.all().delete()
+        services.add_comment(self.author, self.post, 'Thanks', self.reply)
+        self.assertEqual(self.told(), {('Fola', 'reply', 'Ada Eze replied to your reply'),
+                                       ('Vic', 'reply', 'Ada Eze replied to your comment')})
+        self.assertTrue(Notification.objects.first().url.startswith(self.post.get_absolute_url() + '#comment-'))
+
+    def test_replies_need_a_comment_on_this_post_that_is_still_there(self):
+        elsewhere = services.add_comment(self.vic, services.post_update(self.author, 'Another'), 'Hi')
+        self.client.force_login(self.fola)
+        for answering in (elsewhere.pk, 999999, 'x'):
+            self.assertEqual(self.say(text='Hello', answering=answering).status_code, 400, answering)
+        Comment.objects.filter(pk=self.first.pk).update(is_hidden=True)
+        self.assertEqual(self.say(text='Hello', answering=self.first.pk).status_code, 400)
+        self.assertEqual(self.say(text='Hello', answering=self.reply.pk).status_code, 400)
+
+    def test_replies_go_when_their_comment_does(self):
+        services.unpublish(Profile.objects.get(user=self.vic))
+        post = self.thread(self.author)
+        self.assertEqual((post['commentTotal'], post['comments']), (0, []))
+        self.client.force_login(self.vic)
+        self.client.post(reverse('profiles:delete_comment', args=[self.first.pk]))
+        self.assertFalse(Comment.objects.exists())
+
+    def test_reacting_to_a_comment(self):
+        self.client.force_login(self.fola)
+        url = self.thread()['comments'][0]['reactUrl']
+        def react(kind):
+            return self.client.post(url, {'kind': kind}, HTTP_ACCEPT='application/json').json()
+        self.assertEqual(react('like'), {'total': 1, 'top': ['like'], 'mine': 'like'})
+        self.assertEqual(react('insightful'), {'total': 1, 'top': ['insightful'], 'mine': 'insightful'})
+        self.assertEqual(self.told(), {('Vic', 'comment_reaction', 'Fola Ade reacted to your comment')})
+        self.assertEqual(self.thread()['comments'][0]['reactions']['mine'], 'insightful')
+        self.assertIsNone(self.thread(self.author)['comments'][0]['reactions']['mine'])
+        self.client.force_login(self.fola)
+        self.assertEqual(react('insightful'), {'total': 0, 'top': [], 'mine': None})
+        self.assertEqual(self.client.post(url, {'kind': 'angry'}, HTTP_ACCEPT='application/json').status_code, 400)
+        self.assertEqual(self.post.reactions.count(), 0)
+
+    def test_who_reacted_to_a_reply(self):
+        services.react_to_comment(self.vic, self.reply, 'celebrate')
+        services.react(self.author, self.post, 'like')
+        url = self.thread(self.author)['comments'][0]['replies'][0]['reactionsUrl']
+        body = self.client.get(url).json()
+        self.assertEqual([(p['name'], p['kind']) for p in body['people']], [('Vic Musa', 'celebrate')])
+        Comment.objects.filter(pk=self.reply.pk).update(is_hidden=True)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.client.logout()
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_a_private_post_takes_no_reactions_to_its_comments(self):
+        Profile.objects.filter(user=self.author).update(updates_visibility=PRIVATE)
+        with self.assertRaises(services.NetworkError):
+            services.react_to_comment(self.fola, self.first, 'like')
+
+    def test_more_comments_do_not_mean_more_queries(self):
+        from django.db import connection as db
+        from django.test.utils import CaptureQueriesContext
+        self.client.force_login(self.vic)
+        self.thread()
+        with CaptureQueriesContext(db, ) as before:
+            self.thread()
+        for n in range(5):
+            comment = services.add_comment(self.fola, self.post, f'Comment {n}')
+            services.add_comment(self.author, self.post, 'Reply', services.add_comment(self.fola, self.post, 'Reply', comment))
+            services.react_to_comment(self.author, comment, 'like')
+        with CaptureQueriesContext(db) as after:
+            self.assertEqual(self.thread()['commentTotal'], 17)
+        self.assertEqual(len(after), len(before))

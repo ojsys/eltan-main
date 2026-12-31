@@ -99,7 +99,7 @@ class CommentAdmin(admin.ModelAdmin):
     list_display = ('author', 'short_text', 'update', 'created_at', 'is_hidden', 'open_reports')
     list_filter = ('is_hidden',)
     search_fields = ('text', 'author__email', 'author__first_name', 'author__last_name')
-    raw_id_fields = ('author', 'update')
+    raw_id_fields = ('author', 'update', 'parent', 'reply_to')
     actions = ['hide', 'unhide']
 
     @admin.display(description='Comment')

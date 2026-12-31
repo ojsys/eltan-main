@@ -1,5 +1,5 @@
 import { Head } from '@inertiajs/react'
-import { BellOff, Heart, MessageCircle, UserCheck, UserPlus } from 'lucide-react'
+import { BellOff, Heart, MessageCircle, Reply, UserCheck, UserPlus } from 'lucide-react'
 import { ago } from '../../lib/format'
 import { AppLink } from '../../lib/links'
 import { Card, cx } from '../../components/ui'
@@ -11,6 +11,8 @@ const KIND = {
   connection_accepted: [UserCheck, 'bg-emerald-500'],
   reaction: [Heart, 'bg-rose-500'],
   comment: [MessageCircle, 'bg-brand-500'],
+  reply: [Reply, 'bg-brand-500'],
+  comment_reaction: [Heart, 'bg-rose-500'],
 }
 
 export default function Notifications({ side, items }) {
