@@ -442,10 +442,22 @@ class Reaction(models.Model):
         return f'{self.user} {self.kind} {self.update_id}'
 
 
+def _author_is_visible(prefix=''):
+    return models.Q(**{f'{prefix}author__is_active': True, f'{prefix}author__profile__is_published': True,
+                       f'{prefix}author__profile__is_suspended': False})
+
+
 class Comment(models.Model):
-    """A comment on a post (PR-9). Reported and hidden like posts."""
+    """A comment on a post, or a reply to one (PR-9). Reported and hidden like posts.
+
+    Threads are one level deep: a reply to a reply joins the same thread
+    (`parent` is always its first comment) and `reply_to` says who it answers.
+    """
 
     update = models.ForeignKey(Update, on_delete=models.CASCADE, related_name='comments')
+    parent = models.ForeignKey('self', on_delete=models.CASCADE, null=True, blank=True, related_name='replies')
+    reply_to = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name='+')
     author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='post_comments')
     text = models.TextField(max_length=1000)
     is_hidden = models.BooleanField(default=False, help_text='Hidden by an admin.')
@@ -460,10 +472,24 @@ class Comment(models.Model):
 
     @classmethod
     def shown(cls):
-        return cls.objects.filter(
-            is_hidden=False, author__is_active=True,
-            author__profile__is_published=True, author__profile__is_suspended=False,
-        )
+        """Comments anyone may be shown. A reply goes when the comment it is under does."""
+        return cls.objects.filter(_author_is_visible(), is_hidden=False).filter(
+            models.Q(parent__isnull=True) | (_author_is_visible('parent__') & models.Q(parent__is_hidden=False)))
+
+
+class CommentReaction(models.Model):
+    """One member's reaction to a comment or reply, like Reaction for posts."""
+
+    comment = models.ForeignKey(Comment, on_delete=models.CASCADE, related_name='reactions')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='comment_reactions')
+    kind = models.CharField(max_length=12, choices=Reaction.KIND_CHOICES, default=Reaction.LIKE)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['comment', 'user'], name='one_reaction_per_comment')]
+
+    def __str__(self):
+        return f'{self.user} {self.kind} comment {self.comment_id}'
 
 
 class Report(models.Model):
@@ -540,11 +566,15 @@ class Notification(models.Model):
     CONNECTION_ACCEPTED = 'connection_accepted'
     REACTION = 'reaction'
     COMMENT = 'comment'
+    REPLY = 'reply'
+    COMMENT_REACTION = 'comment_reaction'
     KIND_CHOICES = [
         (CONNECTION_REQUEST, 'Connection request'),
         (CONNECTION_ACCEPTED, 'Connection accepted'),
         (REACTION, 'Reaction to your post'),
         (COMMENT, 'Comment on your post'),
+        (REPLY, 'Reply to your comment'),
+        (COMMENT_REACTION, 'Reaction to your comment'),
     ]
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='notifications')

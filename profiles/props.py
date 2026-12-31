@@ -47,17 +47,30 @@ def card(profile):
 
 
 def comment(item, viewer):
+    """A comment decorated by services.decorate_comments, with the replies under it."""
+    answered = getattr(item.reply_to, 'profile', None) if item.reply_to_id else None
     can_delete = viewer.is_authenticated and viewer.pk in (item.author_id, item.update.author_id)
     return {
         'id': item.pk,
         'author': person(getattr(item.author, 'profile', None)),
         'isPostAuthor': item.author_id == item.update.author_id,
         'text': item.text,
+        'parentId': item.parent_id,
+        'replyTo': {'name': answered.full_name, 'url': answered.get_absolute_url()}
+        if answered and answered.is_visible else None,
+        'replies': [comment(reply, viewer) for reply in item.thread],
+        'reactions': comment_reactions(item),
+        'reactUrl': reverse('profiles:react_comment', args=[item.pk]),
+        'reactionsUrl': reverse('profiles:comment_reactions', args=[item.pk]) if viewer.is_authenticated else None,
         'createdAt': item.created_at,
         'canDelete': can_delete,
         'deleteUrl': reverse('profiles:delete_comment', args=[item.pk]) if can_delete else None,
         'reportUrl': reverse('profiles:report', args=['comment', item.pk]) if viewer.is_authenticated and not can_delete else None,
     }
+
+
+def comment_reactions(item):
+    return {'total': item.reaction_total, 'top': item.reaction_top, 'mine': item.my_reaction}
 
 
 def reaction_summary(update):
@@ -88,6 +101,7 @@ def post(update, viewer, request):
         'reactionsUrl': reverse('profiles:reactions', args=[update.pk]) if viewer.is_authenticated else None,
         'threadUrl': reverse('profiles:thread', args=[update.pk]),
         'commentTotal': update.comment_total,
+        'threadTotal': update.thread_total,
         'comments': [comment(item, viewer) for item in update.recent_comments],
         'isMine': mine,
         'reactUrl': reverse('profiles:react', args=[update.pk]),
