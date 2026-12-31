@@ -3,6 +3,7 @@ CMS Models for Dynamic Content Management
 Material Design 3 inspired content blocks and pages
 """
 
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils.text import slugify
 from django.contrib.auth import get_user_model
@@ -30,6 +31,18 @@ class HeroSlide(OrderedModel):
 
     def __str__(self):
         return self.title or f"Slide #{self.pk}"
+
+    def save(self, *args, **kwargs):
+        """A newly chosen picture is stored resized and without its metadata, such as where it was taken."""
+        if self.image and not self.image._committed:
+            from gallery.images import lighten_slide
+            try:
+                name, picture = lighten_slide(self.image)
+            except ValidationError:
+                self.image.seek(0)                  # keep what was sent rather than lose it
+            else:
+                self.image.save(name, picture, save=False)
+        super().save(*args, **kwargs)
 
 
 class HomePage(models.Model):

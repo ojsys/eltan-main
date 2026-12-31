@@ -72,6 +72,7 @@ def home_redesigned(request):
     from account.models import CustomUser
     from frontend import serializers as ser
     from frontend.inertia import render_page
+    from gallery.services import showcase
 
     today = timezone.localdate()
     homepage = HomePage.objects.filter(is_active=True).first()
@@ -157,6 +158,7 @@ def home_redesigned(request):
         'conference': ser.conference_card(conferences[0], words=30) if conferences else None,
         'events': [ser.event_card(e) for e in upcoming],
         'news': [ser.news_card(n) for n in News.objects.filter(is_published=True).order_by('-date_added')[:3]],
+        'gallery': showcase(photos=9, more=3),
         'art': {
             'hero': static('images/eltan_group1.jpeg'),
             'community': static('images/eltan_group.jpeg'),
@@ -2402,6 +2404,7 @@ def user_conferences(request):
 def conference_page(request, pk):
     from frontend import serializers as ser
     from frontend.inertia import render_page
+    from gallery.services import showcase
     from .models import ConferenceAccommodation, ConferenceDocument, SponsorshipPackage
 
     conference = get_object_or_404(EltanConference, pk=pk)
@@ -2432,6 +2435,7 @@ def conference_page(request, pk):
         'speakers': [{
             'name': s.name, 'title': s.title, 'talk': s.presentation_title, 'image': ser.media_url(s.image),
         } for s in conference.speakers.all()],
+        'gallery': showcase(conference=conference, photos=13),
         'schedule': [{
             'date': item.date, 'start': item.start_time.strftime('%H:%M'), 'end': item.end_time.strftime('%H:%M'),
             'title': item.session_title, 'location': item.location, 'description': item.description,

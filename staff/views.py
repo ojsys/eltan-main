@@ -442,7 +442,7 @@ def album_list(request):
     if not _may_open(user, Album):
         require(user, 'view', Album)
     query = (request.GET.get('q') or '').strip()
-    albums = Album.objects.annotate(photo_count=Count('photos')).select_related('cover')
+    albums = Album.objects.annotate(photo_count=Count('photos')).select_related('cover').order_by('-date', '-pk')
     if query:
         albums = albums.filter(Q(title__icontains=query) | Q(event__event_title__icontains=query))
     page = Paginator(albums, PER_PAGE).get_page(request.GET.get('page'))

@@ -23,7 +23,8 @@ def manage_url(album, user):
 
 
 def _albums_for(user):
-    albums = Album.objects.annotate(photo_count=Count('photos')).select_related('cover', 'category')
+    albums = Album.objects.annotate(photo_count=Count('photos')).select_related('cover', 'category').order_by(
+        '-date', '-pk')
     if user.has_perm(MANAGE_PERMISSION):
         return albums
     return albums.filter(is_published=True, photo_count__gt=0)
@@ -71,7 +72,7 @@ def photo_props(photo):
 
 
 def album(request, slug):
-    item = get_object_or_404(Album.objects.select_related('event', 'category'), slug=slug)
+    item = get_object_or_404(Album.objects.select_related('event', 'conference', 'category'), slug=slug)
     can_manage = request.user.has_perm(MANAGE_PERMISSION)
     if not item.is_published and not can_manage:
         raise Http404('No such album.')
@@ -88,7 +89,9 @@ def album(request, slug):
             'layout': item.layout, 'columns': item.columns, 'showCaptions': item.show_captions,
             'event': {'title': item.event.event_title if hasattr(item.event, 'event_title') else str(item.event),
                       'url': reverse('events:detail', args=[item.event.pk])}
-            if item.event_id and getattr(item.event, 'is_published', False) else None,
+            if item.event_id and getattr(item.event, 'is_published', False)
+            else {'title': item.conference.title, 'url': reverse('conference_detail', args=[item.conference.pk])}
+            if item.conference_id else None,
         },
         'photos': [photo_props(photo) for photo in photos],
         'manageUrl': manage_url(item, request.user),
